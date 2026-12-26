@@ -16,6 +16,8 @@ MD = "http://v8.1c.ru/8.3/MDClasses"
 DUMP = "http://v8.1c.ru/8.3/xcf/dumpinfo"
 OBJECT = "СинтетикаДляТеста"
 MODULE = Path("CommonModules") / OBJECT / "Ext" / "Module.bsl"
+CORE = "http://v8.1c.ru/8.1/data/core"
+FORM = "http://v8.1c.ru/8.3/xcf/logform"
 
 
 def make_tree(root: Path, extension: bool = False) -> None:
@@ -48,6 +50,93 @@ def make_tree(root: Path, extension: bool = False) -> None:
         f'{header}<CommonModule uuid="{oid}"><Properties><Name>{OBJECT}</Name>'
         "</Properties></CommonModule></MetaDataObject>",
         encoding="utf-8-sig",
+    )
+
+
+def add_metadata(root: Path) -> None:
+    """Deliberately repeated names, UUIDs and files in independent layers."""
+    catalog = "SpecCatalog"
+    document = "SpecDocument"
+    name = "SpecField"
+    table = "SpecTable"
+    form = "SpecForm"
+    header = (
+        f'<MetaDataObject xmlns="{MD}" xmlns:c="{CORE}" version="2.20" '
+        'xmlns:e="urn:synthetic" xmlns:i="http://www.w3.org/2001/XMLSchema-instance">'
+    )
+
+    def write(path: str, data: str) -> None:
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(data, encoding="utf-8-sig")
+
+    def describe(kind: str, key: int, title: str, props: str = "", children: str = "") -> str:
+        return (
+            f'<{kind} uuid="{UUID(int=key)}">\n<Properties><Name>{title}</Name>'
+            f"{props}</Properties><ChildObjects>{children}</ChildObjects></{kind}>"
+        )
+
+    def row(qualified: str, key: int, children: str = "", direct: bool = False) -> str:
+        rev = ' configVersion="revision"' if direct else ""
+        return f'<Metadata name="{qualified}" id="{UUID(int=key)}"{rev}>{children}</Metadata>'
+
+    def append(path: str, closing: str, data: str) -> None:
+        text = (root / path).read_text(encoding="utf-8-sig")
+        write(path, text.replace(closing, data + closing))
+
+    sample = (
+        '<Comment/><EmptyValue i:nil="true"/><e:Name>WrongName</e:Name>'
+        "<Synonym><c:item><c:lang>ru</c:lang><c:content>Образец</c:content></c:item></Synonym>"
+        "<NewProperty><e:Name>Opaque</e:Name></NewProperty>"
+    )
+    if root.name == "extension":
+        sample += (
+            "<ObjectBelonging>Adopted</ObjectBelonging>"
+            f"<ExtendedConfigurationObject>{UUID(int=100)}</ExtendedConfigurationObject>"
+        )
+    typed = "<Type><c:Type>xs:string</c:Type><c:Type>cfg:CatalogRef.SpecCatalog</c:Type></Type>"
+    attr = describe("Attribute", 13, name, typed)
+    nested = describe("TabularSection", 14, table, children=describe("Attribute", 15, name))
+    owner = describe("Catalog", 10, catalog, sample, attr + nested + f"<Form>{form}</Form>")
+    write(f"Catalogs/{catalog}.xml", header + owner + "</MetaDataObject>")
+    write(
+        f"Catalogs/{catalog}/Forms/{form}.xml",
+        header + describe("Form", 16, form) + "</MetaDataObject>",
+    )
+    write(f"Catalogs/{catalog}/Forms/{form}/Ext/Form.xml", f'<Form xmlns="{FORM}" version="2.20"/>')
+    write(f"Catalogs/{catalog}/Forms/{form}/Ext/Form/Module.bsl", "")
+    write(
+        f"Documents/{document}.xml",
+        header
+        + describe("Document", 11, document, children=describe("Attribute", 17, name))
+        + "</MetaDataObject>",
+    )
+    write(f"Documents/{document}/Ext/ObjectModule.bin", "synthetic binary placeholder")
+    write(
+        "Future/SpecExtra.xml",
+        header + describe("FutureKind", 12, "SpecExtra") + "</MetaDataObject>",
+    )
+    write("Extras/Resource.dat", "synthetic asset")
+    write("Extras/Unknown.xml", '<MetaDataObject xmlns="urn:synthetic"><Catalog/></MetaDataObject>')
+    append(
+        "Configuration.xml",
+        "</ChildObjects>",
+        f"<Catalog>{catalog}</Catalog><Document>{document}</Document><FutureKind>SpecExtra</FutureKind>",
+    )
+    prefix = f"Catalog.{catalog}."
+    children = (
+        row(prefix + f"Attribute.{name}", 13)
+        + row(prefix + f"TabularSection.{table}", 14)
+        + row(prefix + f"TabularSection.{table}.Attribute.{name}", 15)
+    )
+    append(
+        "ConfigDumpInfo.xml",
+        "</ConfigVersions>",
+        row(f"Catalog.{catalog}", 10, children, True)
+        + row(f"Catalog.{catalog}.Form.{form}", 16, direct=True)
+        + row(f"Document.{document}", 11, row(f"Document.{document}.Attribute.{name}", 17), True)
+        + row("FutureKind.SpecExtra", 12, direct=True)
+        + f'<Metadata name="Catalog.{catalog}.Form.{form}.Module" id="part.1" configVersion="z"/>',
     )
 
 
