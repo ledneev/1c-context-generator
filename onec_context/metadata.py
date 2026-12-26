@@ -9,10 +9,49 @@ from .errors import require
 from .integrity import DI, MD
 
 CORE = "http://v8.1c.ru/8.1/data/core|"
+READABLE = "http://v8.1c.ru/8.3/xcf/readable|"
 NIL = "http://www.w3.org/2001/XMLSchema-instance|nil"
 MAX_TEXT = 65536
-MAX_NODES = 512
+MAX_NODES = 2048
 MAX_LABEL = 1024
+QUALIFIERS = {
+    "StringQualifiers": {"Length", "AllowedLength"},
+    "NumberQualifiers": {"Digits", "FractionDigits", "AllowedSign"},
+    "DateQualifiers": {"DateFractions"},
+}
+LOCALIZED = {
+    "Synonym",
+    "ToolTip",
+    "Format",
+    "EditFormat",
+    "Explanation",
+    "ObjectPresentation",
+    "ListPresentation",
+    "ExtendedListPresentation",
+    "ExtendedObjectPresentation",
+    "ExtendedPresentation",
+}
+REFERENCE_ITEMS = {
+    "Owners": READABLE + "Item",
+    "BasedOn": READABLE + "Item",
+    "RegisterRecords": READABLE + "Item",
+    "InputByString": READABLE + "Field",
+    "DataLockFields": READABLE + "Field",
+}
+FORM_REFERENCES = {
+    "DefaultObjectForm",
+    "DefaultListForm",
+    "DefaultChoiceForm",
+    "ChoiceForm",
+    "DefaultFolderForm",
+    "DefaultFolderChoiceForm",
+    "AuxiliaryObjectForm",
+    "AuxiliaryListForm",
+    "AuxiliaryChoiceForm",
+    "DefaultReportVariantForm",
+    "DefaultReportSettingsForm",
+    "DefaultReportForm",
+}
 SUPPORTED = {
     "Configuration",
     "Catalog",
@@ -117,25 +156,38 @@ class _Value:
         else:
             self.chunks.append(data)
 
+    def _supported(self, tag: str) -> bool:
+        if self.name == "Type":
+            if not tag.startswith(CORE):
+                return False
+            local = tag[len(CORE) :]
+            if self.depth == 1:
+                return local in ("Type", "TypeSet") or local in QUALIFIERS
+            return self.depth == 2 and local in QUALIFIERS.get(self.stack[0]["name"], set())
+        if self.name in LOCALIZED:
+            return (self.depth == 1 and tag == CORE + "item") or (
+                self.depth == 2 and tag in (CORE + "lang", CORE + "content")
+            )
+        if self.name == "UsePurposes":
+            return self.depth == 1 and tag == CORE + "Value"
+        return self.depth == 1 and tag == REFERENCE_ITEMS.get(self.name)
+
     def start(self, tag: str, attrs: dict[str, str], line: int) -> None:
         self.depth += 1
         if self.omitted:
             return
         self.nodes += 1
-        if self.nodes > MAX_NODES or self.depth > 16:
+        self.size += sum(len(k) + len(v) for k, v in attrs.items())
+        if self.nodes > MAX_NODES or self.depth > 16 or self.size > MAX_TEXT:
             self.omitted = "value_limit"
             return
-        if (
-            self.declaration
-            or self.name not in ("Type", "Synonym")
-            or not tag.startswith(CORE)
-            or attrs
-            or "".join(self.chunks).strip()
-        ):
+        if self.declaration or not self._supported(tag) or "".join(self.chunks).strip():
             self.omitted = "complex_property"
             return
         self.chunks.clear()
-        node = {"name": label(tag[len(CORE) :]), "line": line}
+        node: dict = {"name": label(tag.partition("|")[2]), "line": line}
+        if attrs:
+            node["attributes"] = attrs
         target = self.stack[-1].setdefault("children", []) if self.stack else self.children
         target.append(node)
         self.stack.append(node)
@@ -173,14 +225,20 @@ class _Value:
             state, value = "nil", None
         elif self.children:
             state, value = "structured", packed(self.children)
-            if name == "Type":
-                for child in self.children:
-                    if child["name"] in ("Type", "TypeSet") and child.get("value"):
-                        facts.link(owner, "type", child["name"], child["value"], child["line"])
+            for child in self.children:
+                target = child.get("value", "").strip()
+                if not target:
+                    continue
+                if name == "Type" and child["name"] in ("Type", "TypeSet"):
+                    facts.link(owner, "type", child["name"], target, child["line"])
+                elif name in REFERENCE_ITEMS:
+                    facts.link(owner, "property", name, target, child["line"])
         else:
             state, value = ("value" if text else "empty"), text
             if name == "ExtendedConfigurationObject" and text.strip():
                 facts.link(owner, "external", name, text.strip(), line)
+            elif name in FORM_REFERENCES and text.strip():
+                facts.link(owner, "property", name, text.strip(), line)
         facts.property(owner, name, line, state, value, self.attrs)
 
 

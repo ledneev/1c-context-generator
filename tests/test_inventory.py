@@ -181,6 +181,79 @@ class InventoryTests(Sandbox):
         )
         self.assertTrue(self.rows("SELECT line FROM issues WHERE reason='value_limit'"))
 
+    def test_large_type_set_within_text_budget(self) -> None:
+        path = self.base / "Catalogs/SpecCatalog.xml"
+        data = path.read_bytes()
+        item = b"<c:Type>xs:string</c:Type>"
+        path.write_bytes(data.replace(item, item * 1500))
+        self.build()
+        self.assertEqual(self.rows("SELECT count(*) FROM links WHERE relation='type'"), [(1501,)])
+        self.assertEqual(
+            self.rows("SELECT state FROM properties WHERE name='Type'"), [("structured",)]
+        )
+
+    def test_type_qualifiers_and_unknown_type_nodes(self) -> None:
+        path = self.base / "Catalogs/SpecCatalog.xml"
+        data = path.read_bytes().replace(
+            b"</Type>", b"<c:StringQualifiers><c:Length>42</c:Length></c:StringQualifiers></Type>"
+        )
+        path.write_bytes(data)
+        document = self.base / "Documents/SpecDocument.xml"
+        document.write_bytes(
+            document.read_bytes().replace(
+                b"</Properties>",
+                b'<Type xmlns:v="http://v8.1c.ru/8.1/data/core"><v:NewQualifier/></Type></Properties>',
+                1,
+            )
+        )
+        self.build()
+        structured = self.rows(
+            "SELECT value FROM properties WHERE name='Type' AND state='structured'"
+        )
+        self.assertEqual(json.loads(structured[0][0])[-1]["children"][0]["value"], "42")
+        self.assertEqual(
+            self.rows("SELECT count(*) FROM properties WHERE name='Type' AND state='unsupported'"),
+            [(1,)],
+        )
+
+    def test_too_many_type_nodes_cannot_emit_incomplete_links(self) -> None:
+        path = self.base / "Catalogs/SpecCatalog.xml"
+        item = b"<c:Type>xs:string</c:Type>"
+        path.write_bytes(path.read_bytes().replace(item, item * 2200))
+        self.build()
+        self.assertFalse(self.rows("SELECT 1 FROM links WHERE relation='type'"))
+        self.assertEqual(
+            self.rows("SELECT state FROM properties WHERE name='Type'"), [("omitted",)]
+        )
+
+    def test_localized_text_and_explicit_references(self) -> None:
+        path = self.base / "Catalogs/SpecCatalog.xml"
+        props = (
+            "<ToolTip><c:item><c:lang>ru</c:lang><c:content>Пояснение</c:content></c:item></ToolTip>"
+            '<Owners xmlns:r="http://v8.1c.ru/8.3/xcf/readable">'
+            '<r:Item i:type="r:MDObjectRef">Catalog.ParentExample</r:Item></Owners>'
+            "<BasedOn><e:Item>Foreign.Unrelated</e:Item></BasedOn>"
+            "<DefaultObjectForm>Catalog.SpecCatalog.Form.SpecForm</DefaultObjectForm>"
+            '<UsePurposes><c:Value i:type="e:Purpose">Example</c:Value></UsePurposes>'
+            "<Comment>Catalog.LooksLikeAReference</Comment>"
+        )
+        path.write_bytes(path.read_bytes().replace(b"<Comment/>", props.encode()))
+        self.build()
+        self.assertCountEqual(
+            self.rows("SELECT name,target FROM links WHERE relation='property'"),
+            [
+                ("Owners", "Catalog.ParentExample"),
+                ("DefaultObjectForm", "Catalog.SpecCatalog.Form.SpecForm"),
+            ],
+        )
+        data = dict(self.rows("SELECT name,value FROM properties WHERE state='structured'"))
+        self.assertEqual(json.loads(data["ToolTip"])[0]["children"][1]["value"], "Пояснение")
+        self.assertEqual(
+            list(json.loads(data["Owners"])[0]["attributes"].values()), ["r:MDObjectRef"]
+        )
+        self.assertEqual(json.loads(data["UsePurposes"])[0]["value"], "Example")
+        self.assertNotIn("BasedOn", data)
+
     def test_unknown_version_of_nested_description_rejected(self) -> None:
         path = self.base / "Catalogs/SpecCatalog/Forms/SpecForm.xml"
         path.write_text(f'<MetaDataObject xmlns="{MD}" version="99"/>', encoding="utf-8")
