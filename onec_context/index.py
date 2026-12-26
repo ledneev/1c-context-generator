@@ -1,0 +1,174 @@
+"""Private, immutable index builds. Only the last seal grants read access."""
+
+import hashlib
+import os
+import re
+import secrets
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from . import __version__
+from .errors import Problem, require
+from .inventory import SCHEMA, Inventory
+from .manifest import verified_manifest
+from .metadata import packed
+from .pipeline import Request, open_snapshot
+from .progress import Progress
+from .storage import (
+    GIB,
+    Workspace,
+    check_path,
+    fingerprint,
+    read_json,
+    read_small,
+    regular,
+    space,
+    stamp,
+)
+
+INDEX_ID = re.compile(r"i[0-9a-f]{10}")
+DB = "index.sqlite"
+SEAL = "complete.json"
+
+
+def _valid(condition: object) -> None:
+    require(condition, "INDEX", "Индекс отсутствует, изменён или несовместим. Повторите index.")
+
+
+def _members(folder: Path, sealed: bool) -> None:
+    check_path(folder)
+    allowed = {DB, SEAL} if sealed else {DB}
+    for path in folder.iterdir():
+        _valid(path.name in allowed and regular(path.lstat()))
+        allowed.remove(path.name)
+    _valid(not allowed)
+
+
+@contextmanager
+def _connect(path: Path, progress: Progress, *, write: bool) -> Iterator[sqlite3.Connection]:
+    """Bound cancellation latency during long statements as well as file reads."""
+    stopped: Problem | OSError | None = None
+    next_check = time.monotonic() + 5
+
+    def poll() -> int:
+        nonlocal stopped, next_check
+        try:
+            progress.check()
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + 5
+                if write:
+                    space(path.parent)
+                if not progress.step.startswith("verify_"):
+                    progress.update()
+            return 0
+        except (Problem, OSError) as exc:
+            stopped = exc
+            return 1
+
+    uri = path.as_uri() + ("?mode=rw" if write else "?mode=ro&immutable=1")
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as sql:
+            sql.set_progress_handler(poll, 20000)
+            sql.execute("PRAGMA trusted_schema=OFF")
+            if not write:
+                sql.row_factory = sqlite3.Row
+                sql.execute("PRAGMA query_only=ON")
+                sql.execute("PRAGMA temp_store=MEMORY")
+            yield sql
+    except sqlite3.Error as exc:
+        if stopped is not None:
+            raise stopped from exc
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+            raise Problem("DISK", "Недостаточно места для SQLite.") from exc
+        raise Problem("SQLITE", "Не удалось записать или прочитать локальный индекс.") from exc
+
+
+def _seal(ws: Workspace, folder: Path, paired: bool, progress: Progress) -> dict:
+    info = fingerprint(folder / DB, progress)
+    ws.check()
+    return {
+        "schema": SCHEMA,
+        "tool_version": __version__,
+        "paired": paired,
+        "run_id": ws.root.name,
+        "index_id": folder.name,
+        "manifest_sha256": hashlib.sha256(
+            read_small(ws.root / "run.json", 256 * 1024, "MANIFEST")
+        ).hexdigest(),
+        "bytes": info["bytes"],
+        "sha256": info["sha256"],
+    }
+
+
+def build_index(request: Request, run_id: str, progress: Progress | None = None) -> Path:
+    progress = progress or Progress()
+    require(request.platform is None, "PLATFORM", "Индексация не требует выбора платформы.")
+    with open_snapshot(request, run_id, progress) as snapshot:
+        ws, manifest = snapshot.workspace, snapshot.manifest
+        progress.update(step="index_prepare")
+        estimate = sum(r["bytes"] // 4 + 1024 * r["files"] for r in manifest["layers"].values())
+        space(ws.root, GIB + max(64 << 20, estimate))
+        folder = ws.root / ("i" + secrets.token_hex(5))
+        folder.mkdir(mode=0o700, exist_ok=False)
+        identity = stamp(folder.lstat())[:2]
+        check_path(folder)
+        path = folder / DB
+        with path.open("xb"):
+            pass
+        file_id = stamp(path.lstat())[:2]
+        _members(folder, False)
+        with _connect(path, progress, write=True) as sql:
+            inventory = Inventory(sql, progress)
+            snapshot.inspect(inventory.layer)
+            space(folder)
+            inventory.finish(manifest["layers"], manifest["inputs"])
+        progress.update(step="seal_index")
+        _members(folder, False)
+        seal = _seal(ws, folder, request.cfe is not None, progress)
+
+    # Re-check the workspace after the final input and manifest checks.
+    ws.check()
+    _members(folder, False)
+    _valid(stamp(folder.lstat())[:2] == identity and stamp(path.lstat())[:2] == file_id)
+    space(folder)
+    progress.check()
+    with (folder / SEAL).open("xb") as stream:
+        stream.write(packed(seal).encode("utf-8"))
+        stream.flush()
+        os.fsync(stream.fileno())
+    return folder
+
+
+@contextmanager
+def open_index(
+    work: Path, run_id: str, index_id: str, progress: Progress | None = None
+) -> Iterator[sqlite3.Connection]:
+    """Read an existing historical report. Rebuilding always rechecks the original files."""
+    progress = progress or Progress()
+    progress.update(step="read_index")
+    require(INDEX_ID.fullmatch(index_id), "PATH", "Неверный идентификатор индекса.")
+    ws = Workspace.open(work, run_id)
+    folder = check_path(ws.root / index_id)
+    _members(folder, True)
+    saved = read_json(folder / SEAL)
+    paired = saved.get("paired") is True
+    _valid(saved.get("paired") is paired)
+    manifest = verified_manifest(ws, paired)
+    _valid(saved == _seal(ws, folder, paired, progress))
+    _members(folder, True)
+    progress.check()
+    with _connect(folder / DB, progress, write=False) as sql:
+        _valid(sql.execute("PRAGMA user_version").fetchone()[0] == SCHEMA)
+        sources = sql.execute("SELECT * FROM sources ORDER BY layer LIMIT 3").fetchall()
+        _valid([r["layer"] for r in sources] == sorted(manifest["layers"]))
+        for row in sources:
+            layer = row["layer"]
+            _valid(
+                row["tree_sha256"] == manifest["layers"][layer]["sha256"]
+                and row["input_sha256"] == manifest["inputs"][layer]["sha256"]
+            )
+        yield sql

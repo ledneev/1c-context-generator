@@ -252,7 +252,7 @@ def inspect_tree(root: Path, layer: str, progress: Progress, sink: TreeSink | No
             bsl += int(name.lower().endswith(".bsl"))
             progress.update(f"{files} файлов, {total >> 20} МиБ")
         evidence.verify(layer)
-    except (OSError, ValueError, expat.ExpatError) as e:
+    except (OSError, ValueError, LookupError, expat.ExpatError) as e:
         raise Problem("INTEGRITY", "Не удалось проверить XML, кодировку или файлы слоя.") from e
     return {
         "files": files,

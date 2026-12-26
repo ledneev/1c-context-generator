@@ -35,6 +35,24 @@ class CliTests(Sandbox):
         self.assertNotIn("private.cf", output + error)
         self.assertNotIn("Traceback", error)
 
+    def test_index_command_does_not_start_designer_or_echo_private_names(self) -> None:
+        self.simulate()
+        common = ["--cf", str(self.cf), "--cfe", str(self.cfe), "--work", str(self.work)]
+        code, output, _ = self.launch(["export", *common])
+        self.assertEqual(code, 0)
+        run_id = output.split("run_id=")[1].split()[0]
+        self.invoke.reset_mock()
+        code, output, error = self.launch(["index", *common, "--run-id", run_id])
+        self.assertEqual(code, 0, error)
+        self.assertRegex(output, r"index_id=i[0-9a-f]{10}")
+        self.assertIn("index_bytes=", output)
+        self.assertNotIn(str(self.cf), output + error)
+        self.assertNotIn("SyntheticBase", output + error)
+        self.assertIn("index_check", error)
+        self.invoke.assert_not_called()
+        with self.assertRaises(SystemExit):
+            self.launch(["index", *common, "--run-id", run_id, "--platform", "ignored"])
+
     def test_ctrl_c_handler_and_previous_handler_restored(self) -> None:
         self.simulate()
         previous = signal.getsignal(signal.SIGINT)

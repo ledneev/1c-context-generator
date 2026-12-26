@@ -9,6 +9,7 @@ from typing import Any
 from . import __version__
 from .discovery import discover
 from .errors import Problem
+from .index import DB, build_index
 from .pipeline import Request, export, reuse
 from .progress import Progress, peak_working_set
 
@@ -29,7 +30,7 @@ class _SingleInput(argparse.Action):
 def parser() -> argparse.ArgumentParser:
     tool = argparse.ArgumentParser(
         prog="onec-context",
-        description="Локальная выгрузка исходников 1С.",
+        description="Локальная выгрузка и индексация исходников 1С.",
         allow_abbrev=False,
     )
     tool.add_argument("--version", action="version", version=__version__)
@@ -38,13 +39,15 @@ def parser() -> argparse.ArgumentParser:
     for action, description in (
         ("export", "новая выгрузка во временной ИБ"),
         ("reuse", "перепроверить снимок без запуска 1С"),
+        ("index", "проверить снимок и собрать новый локальный индекс SQLite"),
     ):
         sub = group.add_parser(action, help=description, allow_abbrev=False)
         sub.add_argument(
             "--cf", action=_SingleInput, required=True, type=Path, help="входной файл CF"
         )
         sub.add_argument("--cfe", action=_SingleInput, type=Path, help="дополнительный файл CFE")
-        sub.add_argument("--platform", type=Path, help="полный путь к 1cv8t.exe или 1cv8.exe")
+        if action != "index":
+            sub.add_argument("--platform", type=Path, help="полный путь к 1cv8t.exe или 1cv8.exe")
         sub.add_argument(
             "--work",
             type=Path,
@@ -79,17 +82,22 @@ def main(argv: list[str] | None = None) -> int:
             args.cf,
             args.cfe,
             args.work,
-            args.platform,
+            getattr(args, "platform", None),
             getattr(args, "timeout", None),
             getattr(args, "clean", False),
         )
+        extra = ""
         if args.action == "export":
             root = export(request, progress)
+        elif args.action == "index":
+            folder = build_index(request, args.run_id, progress)
+            root = folder.parent
+            extra = f" index_id={folder.name} index_bytes={(folder / DB).stat().st_size}"
         else:
             root = reuse(request, args.run_id, progress)
         peak = peak_working_set()
         memory = f" python_peak_mib={peak / (1 << 20):.1f}" if peak is not None else ""
-        print(f"OK run_id={root.name} seconds={progress.elapsed:.3f}{memory}")
+        print(f"OK run_id={root.name}{extra} seconds={progress.elapsed:.3f}{memory}")
         return 0
     except Problem as e:
         print(f"{progress.step} ({progress.elapsed:.1f} с) {e}", file=sys.stderr)
