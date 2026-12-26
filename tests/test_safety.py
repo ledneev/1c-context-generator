@@ -46,6 +46,62 @@ class SafetyTests(Sandbox):
             with self.assertRaises(Problem):
                 reuse(self.request, fragment)
 
+    def test_work_must_not_be_nested_in_a_database_or_a_previous_run(self) -> None:
+        db = self.root / "other-db"
+        db.mkdir()
+        (db / "1Cv8.1CD").write_bytes(b"untouchable")
+        previous = export(self.request)
+        for location in (db / "new", previous / "base" / "new", self.work / "nested"):
+            with self.subTest(path=location.name), self.assertRaises(Problem):
+                export(replace(self.request, work=location))
+            self.assertFalse(location.exists())
+        self.assertEqual((db / "1Cv8.1CD").read_bytes(), b"untouchable")
+        self.assertEqual(reuse(self.request, previous.name), previous)
+
+    def test_working_paths_support_unicode_and_spaces(self) -> None:
+        request = replace(self.request, work=self.root / "Работа с пробелами")
+        run = export(request)
+        self.assertIn("Работа с пробелами", self.calls[0].args[2])
+        self.assertEqual(reuse(request, run.name), run)
+
+    def test_replaced_copy_is_rejected_before_loading(self) -> None:
+        def altered(*args):
+            result = self.success(*args)
+            if args[0].name == "create":
+                (args[1] / "in/base.cf").write_bytes(b"not the requested file")
+            return result
+
+        self.invoke.side_effect = altered
+        with self.assertRaises(Problem):
+            export(self.request)
+        self.invoke.assert_called_once()
+
+    def test_extra_link_in_the_db_blocks_next_command(self) -> None:
+        def linked(*args):
+            result = self.success(*args)
+            if args[0].name == "create":
+                os.link(self.cf, args[1] / "ib/linked")
+            return result
+
+        self.invoke.side_effect = linked
+        with self.assertRaises(Problem):
+            export(self.request)
+        self.invoke.assert_called_once()
+
+    def test_changed_directory_identity_blocks_the_next_command(self) -> None:
+        def replaced(*args):
+            result = self.success(*args)
+            if args[0].name == "create":
+                logs = args[1] / "tmp"
+                logs.rename(args[1] / "aside")
+                logs.mkdir()
+            return result
+
+        self.invoke.side_effect = replaced
+        with self.assertRaises(Problem):
+            export(self.request)
+        self.invoke.assert_called_once()
+
     def test_symlinks_are_never_followed(self) -> None:
         link = self.root / "alias"
         try:

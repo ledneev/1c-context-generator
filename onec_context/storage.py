@@ -199,6 +199,16 @@ def check_work(work: Path, *, create: bool) -> Path:
         "PATH",
         "Служебные каталоги и входы нельзя использовать для работы.",
     )
+    for parent in (path, *path.parents):
+        forbidden = ["1Cv8.1CD", "ConfigDumpInfo.xml", "owner.json"]
+        if parent != path:
+            forbidden.append(".workspace")
+        for marker_name in forbidden:
+            try:
+                (parent / marker_name).lstat()
+            except FileNotFoundError:
+                continue
+            raise Problem("PATH", "Нельзя работать внутри базы, выгрузки или другого запуска.")
     if create:
         path.mkdir(mode=0o700, exist_ok=True)
     require(path.is_dir(), "PATH", "Нужен рабочий каталог.")
@@ -219,6 +229,7 @@ class Workspace:
     root: Path
     owner: dict
     _owned: dict[Path, tuple[int, ...]] = field(default_factory=dict)
+    _folders: dict[Path, tuple[int, ...]] = field(default_factory=dict)
 
     @classmethod
     def create(cls, work: Path) -> "Workspace":
@@ -238,8 +249,16 @@ class Workspace:
         ws = cls(root, owner)
         ws.check()
         for folder in ("in", "ib", "tmp", "logs", "base"):
-            (root / folder).mkdir()
+            ws.create_folder(folder)
         return ws
+
+    def create_folder(self, name: str) -> None:
+        require(
+            name in {"in", "ib", "tmp", "logs", "base", "extension"}, "PATH", "Неизвестный каталог."
+        )
+        directory = self.root / name
+        directory.mkdir()
+        self._folders[directory] = stamp(directory.lstat())[:2]
 
     @classmethod
     def open(cls, work: Path, run_id: str) -> "Workspace":
@@ -255,6 +274,7 @@ class Workspace:
         owner = read_json(root / "owner.json")
         require(
             root == self.root
+            and read_small(root.parent / ".workspace", 128, "WORKSPACE") == WORK_MARK
             and owner == self.owner
             and owner.get("tool") == "1c-context-generator"
             and owner.get("schema") == 1
@@ -264,6 +284,40 @@ class Workspace:
             and re.fullmatch("[0-9a-f]{32}", str(owner.get("nonce", ""))),
             "OWNER",
             "Не удалось подтвердить владение каталогом.",
+        )
+        for directory, identity in self._folders.items():
+            info = directory.lstat()
+            require(
+                plain(info) and stat.S_ISDIR(info.st_mode) and stamp(info)[:2] == identity,
+                "OWNER",
+                "Служебный каталог заменён.",
+            )
+
+    def check_services(self) -> None:
+        """Only inspect the small folders passed to 1C, never follow a link."""
+        self.check()
+        todo = [self.root / p for p in ("in", "ib", "tmp", "logs")]
+        count = 0
+        while todo:
+            for entry in todo.pop().iterdir():
+                count += 1
+                info = entry.lstat()
+                require(
+                    count <= 10000
+                    and plain(info)
+                    and (regular(info) or stat.S_ISDIR(info.st_mode)),
+                    "PATH",
+                    "Небезопасный состав служебного каталога.",
+                )
+                if stat.S_ISDIR(info.st_mode):
+                    todo.append(entry)
+
+    def unchanged(self, path: Path) -> None:
+        info = check_path(path).lstat()
+        require(
+            regular(info) and stamp(info) == self._owned.get(path),
+            "OWNER",
+            "Рабочий файл изменён или подменён.",
         )
 
     def remember(self, path: Path) -> None:
@@ -299,20 +353,13 @@ class Workspace:
             "Неизвестный состав временных каталогов. Очистка остановлена.",
         )
 
-        def unchanged(path: Path) -> None:
-            info = check_path(path).lstat()
-            require(
-                regular(info) and stamp(info) == self._owned[path],
-                "CLEANUP",
-                "Временный файл изменён. Очистка остановлена.",
-            )
-
         for path in entries:
-            unchanged(path)
+            self.unchanged(path)
         for path in sorted(entries):
             self.check()
-            unchanged(path)
+            self.unchanged(path)
             path.unlink()
         for folder in folders:
             self.check()
             check_path(folder).rmdir()
+            del self._folders[folder]

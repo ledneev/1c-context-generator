@@ -66,7 +66,7 @@ def export(request: Request, progress: Progress | None = None) -> Path:
     try:
         progress.update(f"{platform.version} {platform.arch}, {root.name}", step="workspace")
         if paired:
-            (root / "extension").mkdir()
+            ws.create_folder("extension")
         for layer, path in originals.items():
             with run.step("copy_" + layer):
                 dest = copies[layer]

@@ -151,7 +151,7 @@ def check_log(path: Path) -> int:
 def execute(
     command: Command, ws: Workspace, progress: Progress, record: dict, timeout: float | None
 ) -> None:
-    ws.check()
+    ws.check_services()
     root = ws.root
     for name in ("in", "tmp", "logs", "ib"):
         require(check_path(root / name).is_dir(), "PATH", "Неверный рабочий каталог.")
@@ -169,7 +169,7 @@ def execute(
         require(not any(target.iterdir()), "STALE", "Каталог выгрузки занят.")
     if "/LoadCfg" in command.args:
         copy = check_path(Path(command.args[command.args.index("/LoadCfg") + 1]))
-        require(regular(copy.lstat()), "INPUT", "Неверная копия входа.")
+        ws.unchanged(copy)
 
     record["log"] = command.log.relative_to(root).as_posix()
     code = invoke(command, root, progress, record, timeout)
