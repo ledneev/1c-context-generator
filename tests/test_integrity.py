@@ -103,3 +103,11 @@ class IntegrityTests(Sandbox):
                 stream.write(b"T" * 65536)
             stream.write(b"</root>")
         self.assertGreater(self.verify()["bytes"], 8 << 20)
+
+    def test_module_character_spanning_a_block_boundary(self) -> None:
+        file = self.base / MODULE
+        file.write_bytes(b"/" * 65535 + "Я".encode())
+        self.verify()
+        file.write_bytes(b"/" * 65535 + "Я".encode()[:1])
+        with self.assertRaisesRegex(Problem, "INTEGRITY"):
+            self.verify()

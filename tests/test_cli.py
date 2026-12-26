@@ -1,9 +1,11 @@
+import signal
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 from onec_context.cli import main
-from onec_context.discovery import inspect_executable, select_platform
+from onec_context.discovery import Platform, discover, inspect_executable, select_platform
 from onec_context.errors import Problem
 from tests.synthetic import Sandbox
 
@@ -32,6 +34,51 @@ class CliTests(Sandbox):
         self.assertEqual(code, 1)
         self.assertNotIn("private.cf", output + error)
         self.assertNotIn("Traceback", error)
+
+    def test_ctrl_c_handler_and_previous_handler_restored(self) -> None:
+        self.simulate()
+        previous = signal.getsignal(signal.SIGINT)
+
+        def interrupt(*args):
+            self.success(*args)
+            handler = signal.getsignal(signal.SIGINT)
+            assert callable(handler)
+            handler(signal.SIGINT, None)
+            return 0
+
+        self.invoke.side_effect = interrupt
+        code, output, error = self.launch(
+            ["export", "--cf", str(self.cf), "--work", str(self.work)]
+        )
+        self.assertEqual(code, 130)
+        self.assertIn("CANCELLED", error)
+        self.assertNotIn("OK", output)
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+        self.assertEqual(self.last_manifest()["status"], "cancelled")
+
+    def test_discovery_deduplicates_roots_and_orders_numeric_versions(self) -> None:
+        root = self.root / "Установленные версии"
+        versions = ["8.3.9.4", "8.3.12.1"]
+        for version in [*versions, "unrelated"]:
+            (root / version / "bin").mkdir(parents=True)
+
+        def inspect(path: Path) -> Platform:
+            version = path.parents[1].name
+            expected = "1cv8t.exe" if version == versions[0] else "1cv8.exe"
+            if path.name != expected:
+                raise Problem("PLATFORM", "Synthetic missing executable")
+            return Platform(path, version, "x86")
+
+        roots = [root, root / versions[1], root]
+        with (
+            patch("onec_context.discovery.os", name="windows") as windows,
+            patch("onec_context.discovery._locations", return_value=roots),
+            patch("onec_context.discovery.inspect_executable", side_effect=inspect),
+        ):
+            windows.name = "nt"
+            actual = discover()
+        self.assertEqual([p.version for p in actual], list(reversed(versions)))
+        self.assertEqual([p.exe.name for p in actual], ["1cv8.exe", "1cv8t.exe"])
 
     def test_only_explicitly_selected_or_unambiguous_platform(self) -> None:
         with (
