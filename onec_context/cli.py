@@ -1,15 +1,16 @@
 """Small command-line surface. Run IDs, never database paths, identify snapshots."""
 
 import argparse
+import json
 import signal
 import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, reports
 from .discovery import discover
 from .errors import Problem
-from .index import DB, build_index
+from .index import DB, build_index, open_index
 from .pipeline import Request, export, reuse
 from .progress import Progress, peak_working_set
 
@@ -63,7 +64,39 @@ def parser() -> argparse.ArgumentParser:
             )
         else:
             sub.add_argument("--run-id", required=True, help="ID успешной выгрузки")
+    for action, description in (
+        ("stats", "сводка инвентаря и покрытия"),
+        ("find", "найти объекты в одном слое"),
+        ("card", "прочитать карточку объекта"),
+    ):
+        sub = group.add_parser(action, help=description + " (закрытый JSONL)", allow_abbrev=False)
+        sub.add_argument("--work", type=Path, default=Path(".work"), help="рабочий каталог")
+        sub.add_argument("--run-id", required=True, help="ID успешной выгрузки")
+        sub.add_argument("--index-id", required=True, help="ID готового индекса")
+        if action == "find":
+            sub.add_argument("--layer", choices=("base", "extension"), default="base")
+            sub.add_argument("--kind", required=True, help="вид объекта, например Catalog")
+            sub.add_argument("--name", help="точное локальное имя")
+            sub.add_argument("--limit", type=int, default=50, help="число результатов от 1 до 100")
+            sub.add_argument(
+                "--offset", type=int, default=0, help="пропустить первые N результатов"
+            )
+        elif action == "card":
+            sub.add_argument("--object-id", required=True, type=int, help="числовой id из find")
     return tool
+
+
+def _report(args: argparse.Namespace, progress: Progress) -> None:
+    with open_index(args.work, args.run_id, args.index_id, progress) as sql:
+        if args.action == "stats":
+            records = reports.stats(sql)
+        elif args.action == "find":
+            records = reports.find(sql, args.layer, args.kind, args.name, args.limit, args.offset)
+        else:
+            records = reports.card(sql, args.object_id)
+        for record in records:
+            progress.check()
+            print(json.dumps(record, ensure_ascii=True, separators=(",", ":")))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -71,6 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     progress = Progress(lambda line: print(line, file=sys.stderr, flush=True))
     previous = signal.signal(signal.SIGINT, lambda *_: progress.cancel())
     try:
+        if args.action in ("stats", "find", "card"):
+            _report(args, progress)
+            return 0
         if args.action == "platforms":
             found = discover()
             if not found:
