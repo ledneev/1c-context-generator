@@ -47,6 +47,29 @@ class IntegrityTests(Sandbox):
         with self.assertRaises(Problem):
             self.verify(ext)
 
+    def test_explicit_module_requires_text_or_binary_body(self) -> None:
+        index = self.base / "ConfigDumpInfo.xml"
+        row = f'<Metadata name="CommonModule.{OBJECT}.Module" id="part.1" configVersion="a"/>'
+        text = index.read_text(encoding="utf-8-sig")
+        index.write_text(
+            text.replace("</ConfigVersions>", row + "</ConfigVersions>"), encoding="utf-8"
+        )
+        self.verify()
+        module = self.base / MODULE
+        module.unlink()
+        with self.assertRaises(Problem):
+            self.verify()
+        module.with_suffix(".bin").write_bytes(b"synthetic binary")
+        self.verify()
+
+    def test_no_nested_external_document_declarations(self) -> None:
+        (self.base / "extra.xml").write_text(
+            '<!DOCTYPE x [<!ENTITY nested "synthetic">]><x>&nested;</x>',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(Problem, "XML"):
+            self.verify()
+
     def test_invalid_xml_bsl_and_dtd(self) -> None:
         for i, data in enumerate([b"<Broken>", b"<!DOCTYPE root><root/>", b"\xff", b""]):
             extra = self.base / ("extra.bsl" if i == 2 else "extra.xml")

@@ -39,20 +39,30 @@ class Progress:
             self._emit(f"[{self.elapsed:.1f} с] {self.step} {detail}".rstrip())
 
 
+class _MemoryCounters(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_uint32),
+        ("faults", ctypes.c_uint32),
+        ("peak", ctypes.c_size_t),
+        ("rest", ctypes.c_size_t * 7),
+    ]
+
+
+def io_bytes(handle: int | None) -> tuple[int, int] | None:
+    """Cumulative process transfers, not physical disk usage or percent complete."""
+    if os.name != "nt" or handle is None:
+        return None
+    counts = (ctypes.c_uint64 * 6)()
+    if ctypes.windll.kernel32.GetProcessIoCounters(ctypes.c_void_p(int(handle)), counts):
+        return counts[3], counts[4]
+    return None
+
+
 def peak_working_set(handle: int | None = None) -> int | None:
     """PeakWorkingSetSize in bytes for this process or a still-owned child handle."""
     if os.name != "nt":
         return None
-
-    class Counters(ctypes.Structure):
-        _fields_ = [
-            ("cb", ctypes.c_uint32),
-            ("faults", ctypes.c_uint32),
-            ("peak", ctypes.c_size_t),
-            ("rest", ctypes.c_size_t * 7),
-        ]
-
-    counters = Counters()
+    counters = _MemoryCounters()
     counters.cb = ctypes.sizeof(counters)
     # GetCurrentProcess() returns the documented pseudo handle -1.
     process = ctypes.c_void_p(-1 if handle is None else int(handle))

@@ -163,6 +163,46 @@ class SafetyTests(Sandbox):
 
 
 class ProcessTests(Sandbox):
+    def test_subprocess_paths_environment_and_literal_arguments(self) -> None:
+        root = self.root / "Отдельный путь"
+        root.mkdir()
+        (root / "tmp").mkdir()
+        literal = "аргумент с & пробелами"
+        program = (
+            "import os,sys,pathlib; p=pathlib.Path.cwd(); "
+            "assert os.environ['TMP']==os.environ['TEMP']==str(p/'tmp'); "
+            "(p/'proof').write_text(sys.argv[1], encoding='utf-8')"
+        )
+        command = Command(
+            "probe", [sys.executable, "-c", program, literal], root / "log", root / "result"
+        )
+        ambient = (os.environ.get("TEMP"), os.environ.get("TMP"))
+        record: dict = {}
+        with patch("onec_context.storage.free_bytes", return_value=100 << 30):
+            code = invoke(command, root, Progress(), record, 10.0)
+        self.assertEqual(code, 0)
+        if os.name == "nt":
+            self.assertGreater(record["peak_ws_bytes"], 0)
+            self.assertGreater(record["written_bytes"], 0)
+        self.assertEqual((root / "proof").read_text(encoding="utf-8"), literal)
+        self.assertEqual(ambient, (os.environ.get("TEMP"), os.environ.get("TMP")))
+
+    def test_disk_reserve_while_child_runs(self) -> None:
+        (self.root / "tmp").mkdir()
+        command = Command(
+            "probe",
+            [sys.executable, "-c", "import time; time.sleep(20)"],
+            self.root / "log",
+            self.root / "result",
+        )
+        record: dict = {}
+        with (
+            patch("onec_context.storage.free_bytes", side_effect=[100 << 30, 1]),
+            self.assertRaisesRegex(Problem, "DISK"),
+        ):
+            invoke(command, self.root, Progress(), record, 5.0)
+        self.assertIsNotNone(record["exit_code"])
+
     def test_timeout_and_cancel_stop_only_our_child(self) -> None:
         (self.root / "tmp").mkdir()
         for cancel in (True, False):

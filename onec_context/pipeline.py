@@ -123,10 +123,12 @@ def reuse(request: Request, run_id: str, progress: Progress | None = None) -> Pa
             "PLATFORM",
             "Версия или тип платформы отличается от сохранённой.",
         )
+    measured = {}
     for layer, path in originals.items():
         progress.update(step="check_" + layer)
+        measured[layer] = fingerprint(path, progress)
         require(
-            _same_content(fingerprint(path, progress), data["inputs"][layer]),
+            _same_content(measured[layer], data["inputs"][layer]),
             "INPUT_CHANGED",
             "Набор входов изменён. Выполните новую выгрузку.",
         )
@@ -134,6 +136,13 @@ def reuse(request: Request, run_id: str, progress: Progress | None = None) -> Pa
         progress.update(step="verify_" + layer)
         actual = inspect_tree(ws.root / layer, layer, progress)
         require(actual == data["layers"][layer], "INTEGRITY", "Содержимое выгрузки изменено.")
+    progress.update(step="check_inputs")
+    for layer, path in originals.items():
+        require(
+            fingerprint(path, progress) == measured[layer],
+            "INPUT_CHANGED",
+            "Входной файл изменился во время проверки.",
+        )
     progress.check()
     if data != verified_manifest(ws, request.cfe is not None):
         raise Problem("MANIFEST", "Манифест изменился.")

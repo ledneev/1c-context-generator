@@ -1,3 +1,4 @@
+import hashlib
 import json
 from dataclasses import replace
 from unittest.mock import patch
@@ -218,6 +219,71 @@ class PipelineTests(Sandbox):
                 self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["status"], "failed")
                 with self.assertRaises(Problem):
                     reuse(self.request, f.parent.name)
+
+    def test_invalid_manifest_even_with_matching_checksum(self) -> None:
+        run = export(self.request)
+        path = run / "run.json"
+        original = path.read_bytes()
+        for key, value in (
+            ("status", "running"),
+            ("platform", {}),
+            ("schema", 999),
+            ("tool_version", "old"),
+            ("inputs", {}),
+            ("layers", {}),
+            ("steps", []),
+            ("steps", [None]),
+        ):
+            data = json.loads(original)
+            data[key] = value
+            payload = json.dumps(data).encode()
+            path.write_bytes(payload)
+            (run / "complete.sha256").write_bytes(hashlib.sha256(payload).hexdigest().encode())
+            with self.subTest(key=key), self.assertRaisesRegex(Problem, "MANIFEST"):
+                reuse(self.request, run.name)
+
+    def test_reuse_denies_additions_and_explicit_platform_mismatch(self) -> None:
+        run = export(self.request)
+        self.select.return_value = replace(self.platform, version="8.3.15.1")
+        with self.assertRaisesRegex(Problem, "PLATFORM"):
+            reuse(replace(self.request, platform=self.platform.exe), run.name)
+        (run / "extension" / "new.bin").write_bytes(b"unexpected")
+        with self.assertRaisesRegex(Problem, "INTEGRITY"):
+            reuse(self.request, run.name)
+
+    def test_changed_input_during_reuse(self) -> None:
+        run = export(self.request)
+
+        def mutate(message: str) -> None:
+            if "verify_base" in message:
+                self.cf.write_bytes(b"edited mid-run")
+
+        with self.assertRaisesRegex(Problem, "INPUT_CHANGED"):
+            reuse(self.request, run.name, Progress(mutate))
+
+    def test_stale_log_blocks_execution(self) -> None:
+        def trouble(*args):
+            self.success(*args)
+            (args[1] / "logs/load_base.log").write_bytes(b"old")
+            return 0
+
+        self.invoke.side_effect = trouble
+        with self.assertRaisesRegex(Problem, "STALE"):
+            export(self.request)
+        self.invoke.assert_called_once()
+
+    def test_no_success_when_transfer_did_not_finish(self) -> None:
+        def broken(*args):
+            result = self.success(*args)
+            if args[0].name == "dump_extension":
+                (args[1] / "extension/Configuration.xml").unlink()
+            return result
+
+        self.invoke.side_effect = broken
+        with self.assertRaisesRegex(Problem, "INTEGRITY"):
+            export(self.request)
+        self.assertEqual(self.last_manifest()["status"], "failed")
+        self.assertFalse(any(self.work.glob("*/complete.sha256")))
 
     def test_input_changed_during_run(self) -> None:
         def changed(*args):

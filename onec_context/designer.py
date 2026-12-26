@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .discovery import Platform
 from .errors import Problem, require
-from .progress import Progress, peak_working_set
+from .progress import Progress, io_bytes, peak_working_set
 from .storage import Workspace, check_path, read_small, regular, space
 
 
@@ -99,11 +99,16 @@ def invoke(
             if now >= next_sample:
                 remaining = space(root)
                 record["min_free_bytes"] = min(remaining, record["min_free_bytes"])
-                peak = peak_working_set(getattr(child, "_handle", None))
+                handle = getattr(child, "_handle", None)
+                peak = peak_working_set(handle)
                 record["peak_ws_bytes"] = peak
                 detail = f"свободно {remaining / (1 << 30):.1f} ГиБ"
                 if peak:
                     detail += f", пик 1С {peak >> 20} МиБ"
+                transfers = io_bytes(handle)
+                if transfers:
+                    record["read_bytes"], record["written_bytes"] = transfers
+                    detail += f", чтение/запись {transfers[0] >> 20}/{transfers[1] >> 20} МиБ"
                 progress.update(detail)
                 next_sample = now + 1
             try:
@@ -119,7 +124,11 @@ def invoke(
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-        peak = peak_working_set(getattr(child, "_handle", None))
+        handle = getattr(child, "_handle", None)
+        transfers = io_bytes(handle)
+        if transfers:
+            record["read_bytes"], record["written_bytes"] = transfers
+        peak = peak_working_set(handle)
         record["peak_ws_bytes"] = max(peak or 0, record.get("peak_ws_bytes") or 0) or None
         record["exit_code"] = child.returncode
 

@@ -4,12 +4,26 @@ import argparse
 import signal
 import sys
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .discovery import discover
 from .errors import Problem
 from .pipeline import Request, export, reuse
 from .progress import Progress, peak_working_set
+
+
+class _SingleInput(argparse.Action):
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"Укажите {option_string} только один раз.")
+        setattr(namespace, self.dest, values)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -26,8 +40,10 @@ def parser() -> argparse.ArgumentParser:
         ("reuse", "перепроверить снимок без запуска 1С"),
     ):
         sub = group.add_parser(action, help=description, allow_abbrev=False)
-        sub.add_argument("--cf", required=True, type=Path, help="входной файл CF")
-        sub.add_argument("--cfe", type=Path, help="дополнительный файл CFE")
+        sub.add_argument(
+            "--cf", action=_SingleInput, required=True, type=Path, help="входной файл CF"
+        )
+        sub.add_argument("--cfe", action=_SingleInput, type=Path, help="дополнительный файл CFE")
         sub.add_argument("--platform", type=Path, help="полный путь к 1cv8t.exe или 1cv8.exe")
         sub.add_argument(
             "--work",

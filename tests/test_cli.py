@@ -51,3 +51,12 @@ class CliTests(Sandbox):
         with self.assertRaises(SystemExit) as failure:
             self.launch(["export", "--cf", "synthetic.cf", "--ib", "existing"])
         self.assertEqual(failure.exception.code, 2)
+
+    def test_repeated_inputs_are_not_silently_discarded(self) -> None:
+        for key in ("--cf", "--cfe"):
+            args = ["export", "--cf", "test.cf"]
+            if key == "--cfe":
+                args += ["--cfe", "addon.cfe"]
+            with self.subTest(key=key), self.assertRaises(SystemExit) as failure:
+                self.launch([*args, key, "extra"])
+            self.assertEqual(failure.exception.code, 2)

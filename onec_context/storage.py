@@ -132,6 +132,8 @@ def fingerprint(path: Path, progress: Progress, destination: Path | None = None)
                 digest.update(data)
                 total += len(data)
                 if out:
+                    if destination and total % (64 * CHUNK) == 0:
+                        space(destination.parent)
                     out.write(data)
         finally:
             if out:
@@ -158,14 +160,18 @@ def read_small(path: Path, limit: int, code: str) -> bytes:
         raise Problem(code, "Служебный файл отсутствует или некорректен.") from e
 
 
-def read_json(path: Path) -> dict[str, Any]:
+def parse_json(raw: bytes) -> dict[str, Any]:
     try:
-        value = json.loads(read_small(path, 256 * 1024, "MANIFEST").decode("utf-8"))
+        value = json.loads(raw.decode("utf-8"))
         if not isinstance(value, dict):
             raise TypeError
         return value
     except (ValueError, TypeError, RecursionError) as e:
         raise Problem("MANIFEST", "Неверная структура локального манифеста.") from e
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    return parse_json(read_small(path, 256 * 1024, "MANIFEST"))
 
 
 def save_json(path: Path, value: dict) -> bytes:

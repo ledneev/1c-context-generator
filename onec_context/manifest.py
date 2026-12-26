@@ -10,7 +10,7 @@ from . import __version__
 from .discovery import NAMES, VERSION, Platform
 from .errors import Problem, require
 from .progress import Progress, peak_working_set
-from .storage import Workspace, free_bytes, read_json, read_small, save_json, space
+from .storage import Workspace, free_bytes, parse_json, read_small, save_json, space
 
 SCHEMA = 1
 
@@ -109,12 +109,7 @@ def verified_manifest(ws: Workspace, paired: bool) -> dict:
         "MANIFEST",
         "Контрольная сумма манифеста не совпала.",
     )
-    data = read_json(file)
-    require(
-        original == read_small(file, 256 * 1024, "MANIFEST"),
-        "MANIFEST",
-        "Манифест изменился во время проверки.",
-    )
+    data = parse_json(original)
     layers = {"base", "extension"} if paired else {"base"}
 
     def validate(condition: object) -> None:
