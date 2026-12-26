@@ -1,0 +1,140 @@
+"""Acquisition coordinator. Reuse reads only local inputs and verified snapshots."""
+
+import math
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from .designer import commands, execute
+from .discovery import select_platform
+from .errors import Problem, require
+from .integrity import inspect_tree
+from .manifest import Run, verified_manifest
+from .progress import Progress
+from .storage import GIB, Workspace, check_path, fingerprint, inputs, space
+
+
+@dataclass(frozen=True)
+class Request:
+    cf: Path
+    cfe: Path | None = None
+    work: Path = Path(".work")
+    platform: Path | None = None
+    timeout: float | None = None
+    clean: bool = False
+
+
+def check_length(work: Path) -> None:
+    if os.name == "nt":
+        candidate = str(work / "r0000000000" / "extension")
+        require(
+            len(candidate.encode("utf-16-le")) // 2 <= 58,
+            "PATH",
+            "Выберите более короткий --work для иерархической выгрузки.",
+        )
+
+
+def _same_content(a: dict, b: dict) -> bool:
+    return a["sha256"] == b.get("sha256") and a["bytes"] == b.get("bytes")
+
+
+def export(request: Request, progress: Progress | None = None) -> Path:
+    progress = progress or Progress()
+    progress.update(step="preflight")
+    require(
+        request.timeout is None or (math.isfinite(request.timeout) and request.timeout > 0),
+        "TIMEOUT",
+        "Укажите положительный лимит в секундах.",
+    )
+    work = check_path(request.work, new=True)
+    check_length(work)
+    originals = inputs(request.cf, request.cfe, work)
+    total = sum(path.stat().st_size for path in originals.values())
+    # Capacity planning heuristic, never an assumed upper bound.
+    initial = space(work.parent, 3 * GIB + 12 * total)
+    platform = select_platform(request.platform)
+    require(
+        not platform.exe.is_relative_to(work),
+        "PATH",
+        "Исполняемый файл должен находиться вне рабочего каталога.",
+    )
+    ws = Workspace.create(work)
+    run = Run(ws, platform, progress, initial)
+    root = ws.root
+    paired = request.cfe is not None
+    copies = {"base": root / "in/base.cf", "extension": root / "in/extension.cfe"}
+    try:
+        progress.update(f"{platform.version} {platform.arch}, {root.name}", step="workspace")
+        if paired:
+            (root / "extension").mkdir()
+        for layer, path in originals.items():
+            with run.step("copy_" + layer):
+                dest = copies[layer]
+                original = fingerprint(path, progress, dest)
+                require(
+                    _same_content(fingerprint(dest, progress), original),
+                    "COPY",
+                    "Контрольная сумма копии не совпала.",
+                )
+                ws.remember(dest)
+                run.data["inputs"][layer] = original
+
+        for command in commands(root, platform, paired):
+            with run.step(command.name) as record:
+                execute(command, ws, progress, record, request.timeout)
+            if command.name.startswith("dump_"):
+                layer = command.name.removeprefix("dump_")
+                with run.step("verify_" + layer):
+                    run.data["layers"][layer] = inspect_tree(root / layer, layer, progress)
+
+        with run.step("check_inputs"):
+            for layer, path in originals.items():
+                reference = run.data["inputs"][layer]
+                require(
+                    fingerprint(path, progress) == reference,
+                    "INPUT_CHANGED",
+                    "Входной файл изменился во время выгрузки.",
+                )
+                require(
+                    _same_content(fingerprint(copies[layer], progress), reference),
+                    "COPY",
+                    "Обнаружено изменение рабочей копии.",
+                )
+        if request.clean:
+            with run.step("cleanup"):
+                ws.clean()
+        run.complete()
+    except BaseException as e:
+        run.fail(e)
+        raise
+    return root
+
+
+def reuse(request: Request, run_id: str, progress: Progress | None = None) -> Path:
+    progress = progress or Progress()
+    progress.update(step="manifest")
+    ws = Workspace.open(request.work, run_id)
+    originals = inputs(request.cf, request.cfe, ws.root.parent)
+    data = verified_manifest(ws, request.cfe is not None)
+    if request.platform is not None:
+        expected = select_platform(request.platform)
+        require(
+            data["platform"] == expected.description(),
+            "PLATFORM",
+            "Версия или тип платформы отличается от сохранённой.",
+        )
+    for layer, path in originals.items():
+        progress.update(step="check_" + layer)
+        require(
+            _same_content(fingerprint(path, progress), data["inputs"][layer]),
+            "INPUT_CHANGED",
+            "Набор входов изменён. Выполните новую выгрузку.",
+        )
+    for layer in originals:
+        progress.update(step="verify_" + layer)
+        actual = inspect_tree(ws.root / layer, layer, progress)
+        require(actual == data["layers"][layer], "INTEGRITY", "Содержимое выгрузки изменено.")
+    progress.check()
+    if data != verified_manifest(ws, request.cfe is not None):
+        raise Problem("MANIFEST", "Манифест изменился.")
+    return ws.root

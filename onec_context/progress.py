@@ -1,0 +1,61 @@
+"""Monotonic progress, cooperative cancellation and Windows resource counters."""
+
+import ctypes
+import os
+import time
+from collections.abc import Callable
+from threading import Event
+
+from .errors import Problem
+
+
+class Progress:
+    def __init__(self, emit: Callable[[str], None] | None = None, interval: float = 10):
+        self._emit = emit
+        self._stop = Event()
+        self.start = time.monotonic()
+        self._next = self.start
+        self.interval = interval
+        self.step = "start"
+
+    @property
+    def elapsed(self) -> float:
+        return round(time.monotonic() - self.start, 3)
+
+    def cancel(self) -> None:
+        self._stop.set()
+
+    def check(self) -> None:
+        if self._stop.is_set():
+            raise Problem("CANCELLED", "Операция отменена.")
+
+    def update(self, detail: str = "", *, step: str | None = None) -> None:
+        self.check()
+        if step is not None:
+            self.step = step
+        now = time.monotonic()
+        if self._emit and (step is not None or now >= self._next):
+            self._next = now + self.interval
+            self._emit(f"[{self.elapsed:.1f} с] {self.step} {detail}".rstrip())
+
+
+def peak_working_set(handle: int | None = None) -> int | None:
+    """PeakWorkingSetSize in bytes for this process or a still-owned child handle."""
+    if os.name != "nt":
+        return None
+
+    class Counters(ctypes.Structure):
+        _fields_ = [
+            ("cb", ctypes.c_uint32),
+            ("faults", ctypes.c_uint32),
+            ("peak", ctypes.c_size_t),
+            ("rest", ctypes.c_size_t * 7),
+        ]
+
+    counters = Counters()
+    counters.cb = ctypes.sizeof(counters)
+    # GetCurrentProcess() returns the documented pseudo handle -1.
+    process = ctypes.c_void_p(-1 if handle is None else int(handle))
+    if ctypes.windll.psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+        return counters.peak
+    return None

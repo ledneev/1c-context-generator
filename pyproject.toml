@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "1c-context-generator"
+version = "0.2.0"
+description = "Local acquisition of 1C:Enterprise source trees for an offline knowledge base"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+onec-context = "onec_context.cli:main"
+
+[tool.setuptools]
+packages = ["onec_context"]
+include-package-data = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
