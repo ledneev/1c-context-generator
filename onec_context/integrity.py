@@ -6,6 +6,7 @@ import os
 import stat
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Protocol
 from uuid import UUID
 from xml.parsers import expat
 
@@ -20,6 +21,24 @@ CONFIG = "Configuration.xml"
 INDEX = "ConfigDumpInfo.xml"
 BLOCK = 65536
 MAX_ITEMS = 100_000
+
+
+class XmlEvents(Protocol):
+    """Events inside a selected root. Tags use the expanded URI|local form."""
+
+    def start(self, tag: str, attrs: dict[str, str], line: int) -> None: ...
+
+    def text(self, data: str) -> None: ...
+
+    def end(self, tag: str) -> None: ...
+
+
+class TreeSink(Protocol):
+    """Provisional records only. Commit after both trees and inputs have passed."""
+
+    def xml(self, path: str, root: str, attrs: dict[str, str], line: int) -> XmlEvents | None: ...
+
+    def file(self, path: str, size: int, digest: bytes) -> None: ...
 
 
 def valid(condition: object) -> None:
@@ -65,7 +84,7 @@ class _Evidence:
         valid(self.modules.keys() <= self.module_files)
 
 
-def _xml(path: str, evidence: _Evidence) -> expat.XMLParserType:
+def _xml(path: str, evidence: _Evidence, sink: TreeSink | None = None) -> expat.XMLParserType:
     parser = expat.ParserCreate(namespace_separator="|")
     depth = 0
     stack: list[str] = []
@@ -73,9 +92,10 @@ def _xml(path: str, evidence: _Evidence) -> expat.XMLParserType:
     is_description = False
     top = path.count("/") == 1
     control = path in (CONFIG, INDEX)
+    events: XmlEvents | None = None
 
     def start(tag: str, attrs: dict[str, str]) -> None:
-        nonlocal depth, text, is_description
+        nonlocal depth, text, is_description, events
         depth += 1
         valid(depth <= 256)
         if control:
@@ -90,6 +110,10 @@ def _xml(path: str, evidence: _Evidence) -> expat.XMLParserType:
             elif top and tag == MD + "MetaDataObject":
                 valid(attrs.get("version") == XML_VERSION)
                 is_description = True
+            if sink is not None:
+                events = sink.xml(path, tag, attrs, parser.CurrentLineNumber)
+                if events is not None and path != CONFIG:
+                    parser.CharacterDataHandler = events.text
         elif path == CONFIG:
             if depth == 2:
                 valid(tag == MD + "Configuration" and not evidence.config_id)
@@ -104,6 +128,8 @@ def _xml(path: str, evidence: _Evidence) -> expat.XMLParserType:
             valid(tag.startswith(MD))
             key = tag[len(MD) :] + "." + path.split("/")[-1][:-4]
             _add(evidence.descriptions, key, _uuid(attrs.get("uuid", "")))
+        if depth > 1 and events is not None:
+            events.start(tag, attrs, parser.CurrentLineNumber)
 
     def chars(data: str) -> None:
         nonlocal text
@@ -113,6 +139,8 @@ def _xml(path: str, evidence: _Evidence) -> expat.XMLParserType:
         ):
             valid(len(text) + len(data) <= 256)
             text += data
+        if events is not None:
+            events.text(data)
 
     def end(tag: str) -> None:
         nonlocal depth
@@ -127,6 +155,8 @@ def _xml(path: str, evidence: _Evidence) -> expat.XMLParserType:
             elif stack[2] == MD + "ChildObjects":
                 valid(tag.startswith(MD) and text.strip())
                 _add(evidence.declared, tag[len(MD) :] + "." + text.strip())
+        if depth > 1 and events is not None:
+            events.end(tag)
         if control:
             stack.pop()
         depth -= 1
@@ -158,7 +188,12 @@ def _walk(root: Path, progress: Progress, prefix: str = "") -> Iterator[tuple[st
 
 
 def _read(
-    root: Path, name: str, info: os.stat_result, evidence: _Evidence, progress: Progress
+    root: Path,
+    name: str,
+    info: os.stat_result,
+    evidence: _Evidence,
+    progress: Progress,
+    sink: TreeSink | None,
 ) -> bytes:
     valid(regular(info) and info.st_size > 0)
     path = root / name
@@ -171,7 +206,7 @@ def _read(
     ):
         valid(len(evidence.module_files) < MAX_ITEMS)
         evidence.module_files.add(parts[1])
-    parser = _xml(name, evidence) if path.suffix.lower() == ".xml" else None
+    parser = _xml(name, evidence, sink) if path.suffix.lower() == ".xml" else None
     decoder = codecs.getincrementaldecoder("utf-8-sig")() if path.suffix.lower() == ".bsl" else None
     digest = hashlib.sha256()
     total = 0
@@ -192,7 +227,7 @@ def _read(
     return digest.digest()
 
 
-def inspect_tree(root: Path, layer: str, progress: Progress) -> dict:
+def inspect_tree(root: Path, layer: str, progress: Progress, sink: TreeSink | None = None) -> dict:
     """Digest ordered, framed relative paths, types, lengths and file digests."""
     valid(layer in ("base", "extension"))
     check_path(root)
@@ -207,7 +242,9 @@ def inspect_tree(root: Path, layer: str, progress: Progress) -> dict:
                 digest.update(b"D")
                 dirs += 1
                 continue
-            content = _read(root, name, info, evidence, progress)
+            content = _read(root, name, info, evidence, progress, sink)
+            if sink is not None:
+                sink.file(name, info.st_size, content)
             digest.update(b"F" + info.st_size.to_bytes(8, "big") + content)
             files += 1
             total += info.st_size

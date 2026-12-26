@@ -1,3 +1,3 @@
-"""Local acquisition of separate, verified Designer source trees."""
+"""Local acquisition and indexing of separate, verified Designer source trees."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

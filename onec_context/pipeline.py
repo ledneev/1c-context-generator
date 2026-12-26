@@ -2,13 +2,15 @@
 
 import math
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from .designer import commands, execute
 from .discovery import select_platform
 from .errors import Problem, require
-from .integrity import inspect_tree
+from .integrity import TreeSink, inspect_tree
 from .manifest import Run, verified_manifest
 from .progress import Progress
 from .storage import GIB, Workspace, check_path, fingerprint, inputs, space
@@ -110,8 +112,32 @@ def export(request: Request, progress: Progress | None = None) -> Path:
     return root
 
 
-def reuse(request: Request, run_id: str, progress: Progress | None = None) -> Path:
-    progress = progress or Progress()
+@dataclass
+class Snapshot:
+    workspace: Workspace
+    manifest: dict
+    progress: Progress
+    checked: bool = False
+
+    def inspect(self, consumer: Callable[[str], TreeSink] | None = None) -> None:
+        self.checked = False
+        for layer in ("base", "extension"):
+            if layer not in self.manifest["layers"]:
+                continue
+            self.progress.update(step="verify_" + layer)
+            sink = consumer(layer) if consumer else None
+            actual = inspect_tree(self.workspace.root / layer, layer, self.progress, sink)
+            require(
+                actual == self.manifest["layers"][layer],
+                "INTEGRITY",
+                "Содержимое выгрузки изменено.",
+            )
+        self.checked = True
+
+
+@contextmanager
+def open_snapshot(request: Request, run_id: str, progress: Progress) -> Iterator[Snapshot]:
+    """Only a successful context exit confirms the entire snapshot and both inputs."""
     progress.update(step="manifest")
     ws = Workspace.open(request.work, run_id)
     originals = inputs(request.cf, request.cfe, ws.root.parent)
@@ -132,10 +158,9 @@ def reuse(request: Request, run_id: str, progress: Progress | None = None) -> Pa
             "INPUT_CHANGED",
             "Набор входов изменён. Выполните новую выгрузку.",
         )
-    for layer in originals:
-        progress.update(step="verify_" + layer)
-        actual = inspect_tree(ws.root / layer, layer, progress)
-        require(actual == data["layers"][layer], "INTEGRITY", "Содержимое выгрузки изменено.")
+    snapshot = Snapshot(ws, data, progress)
+    yield snapshot
+    require(snapshot.checked, "INTEGRITY", "Проверка снимка не завершена.")
     progress.update(step="check_inputs")
     for layer, path in originals.items():
         require(
@@ -146,4 +171,9 @@ def reuse(request: Request, run_id: str, progress: Progress | None = None) -> Pa
     progress.check()
     if data != verified_manifest(ws, request.cfe is not None):
         raise Problem("MANIFEST", "Манифест изменился.")
-    return ws.root
+
+
+def reuse(request: Request, run_id: str, progress: Progress | None = None) -> Path:
+    with open_snapshot(request, run_id, progress or Progress()) as snapshot:
+        snapshot.inspect()
+    return snapshot.workspace.root

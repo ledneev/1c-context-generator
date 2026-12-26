@@ -9,10 +9,13 @@ from datetime import UTC, datetime
 from . import __version__
 from .discovery import NAMES, VERSION, Platform
 from .errors import Problem, require
+from .integrity import XML_VERSION
 from .progress import Progress, peak_working_set
 from .storage import Workspace, free_bytes, parse_json, read_small, save_json, space
 
 SCHEMA = 1
+# Both writers produce the same sealed schema, file digest and verification evidence.
+COMPATIBLE_WRITERS = ("0.2.0", "0.3.0")
 
 
 def utc_now() -> str:
@@ -118,7 +121,7 @@ def verified_manifest(ws: Workspace, paired: bool) -> dict:
     validate(
         data.get("status") == "complete"
         and data.get("schema") == SCHEMA
-        and data.get("tool_version") == __version__
+        and data.get("tool_version") in COMPATIBLE_WRITERS
         and data.get("owner") == ws.owner
     )
     platform = data.get("platform")
@@ -134,6 +137,23 @@ def verified_manifest(ws: Workspace, paired: bool) -> dict:
             isinstance(table, dict)
             and set(table) == layers
             and all(isinstance(row, dict) for row in table.values())
+        )
+    for layer in layers:
+        tree = data["layers"][layer]
+        source = data["inputs"][layer]
+        validate(tree.get("xml_version") == XML_VERSION)
+        for row in (tree, source):
+            validate(
+                type(row.get("bytes")) is int
+                and row["bytes"] > 0
+                and isinstance(row.get("sha256"), str)
+                and len(row["sha256"]) == 64
+            )
+        validate(
+            all(
+                type(tree.get(k)) is int and tree[k] >= 0
+                for k in ("files", "directories", "xml", "bsl")
+            )
         )
     steps = data.get("steps", [])
     validate(isinstance(steps, list) and all(isinstance(r, dict) for r in steps))
