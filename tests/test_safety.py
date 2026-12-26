@@ -11,6 +11,9 @@ from onec_context.progress import Progress
 from onec_context.storage import Workspace, check_path
 from tests.synthetic import Sandbox
 
+# Windows venv python.exe can be a redirector. Exercise the process that does the I/O.
+PYTHON = getattr(sys, "_base_executable", sys.executable)
+
 
 class SafetyTests(Sandbox):
     def setUp(self) -> None:
@@ -174,7 +177,7 @@ class ProcessTests(Sandbox):
             "(p/'proof').write_text(sys.argv[1], encoding='utf-8')"
         )
         command = Command(
-            "probe", [sys.executable, "-c", program, literal], root / "log", root / "result"
+            "probe", [PYTHON, "-I", "-S", "-c", program, literal], root / "log", root / "result"
         )
         ambient = (os.environ.get("TEMP"), os.environ.get("TMP"))
         record: dict = {}
@@ -191,7 +194,7 @@ class ProcessTests(Sandbox):
         (self.root / "tmp").mkdir()
         command = Command(
             "probe",
-            [sys.executable, "-c", "import time; time.sleep(20)"],
+            [PYTHON, "-I", "-S", "-c", "import time; time.sleep(20)"],
             self.root / "log",
             self.root / "result",
         )
@@ -210,7 +213,7 @@ class ProcessTests(Sandbox):
                 progress = Progress()
                 command = Command(
                     "test",
-                    [sys.executable, "-c", "import time; time.sleep(20)"],
+                    [PYTHON, "-I", "-S", "-c", "import time; time.sleep(20)"],
                     self.root / "out",
                     self.root / "result",
                 )
