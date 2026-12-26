@@ -111,3 +111,21 @@ class IntegrityTests(Sandbox):
         file.write_bytes(b"/" * 65535 + "Я".encode()[:1])
         with self.assertRaisesRegex(Problem, "INTEGRITY"):
             self.verify()
+
+    def test_limit_pending_xml_token_but_allow_large_text_and_cdata(self) -> None:
+        extra = self.base / "asset.xml"
+        for start, end in (
+            (b'<root attr="', b'"/>'),
+            (b"<root><!--", b"--></root>"),
+            (b"<root><![CDATA[", b"]]></root>"),
+        ):
+            with extra.open("wb") as stream:
+                stream.write(start)
+                for _ in range(80):
+                    stream.write(b"T" * 65536)
+                stream.write(end)
+            if b"CDATA" in start:
+                self.verify()
+            else:
+                with self.assertRaisesRegex(Problem, "XML_LIMIT"):
+                    self.verify()

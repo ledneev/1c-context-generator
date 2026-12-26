@@ -220,7 +220,7 @@ class InventoryTests(Sandbox):
             [("missing_description",), ("unknown_owner",)],
         )
 
-    def test_foreign_types_and_dangerous_declarations(self) -> None:
+    def test_foreign_type_elements_do_not_create_references(self) -> None:
         path = self.base / "Catalogs/SpecCatalog.xml"
         path.write_bytes(path.read_bytes().replace(b"c:Type>", b"e:Type>"))
         self.build()

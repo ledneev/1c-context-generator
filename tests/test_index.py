@@ -125,6 +125,51 @@ class IndexTests(Sandbox):
                 self.fail("Unverified database reached the reader")
             path.write_bytes(data)
 
+    def test_long_sql_can_be_cancelled(self) -> None:
+        result = self.build()
+        progress = Progress()
+        with (
+            self.assertRaisesRegex(Problem, "CANCELLED"),
+            open_index(self.work, self.run_id, result.name, progress) as sql,
+        ):
+            progress.cancel()
+            sql.execute("""
+                WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<30000)
+                SELECT sum(n) FROM seq
+            """).fetchone()
+
+    def test_database_with_another_hard_link_is_refused(self) -> None:
+        result = self.build()
+        backup = self.root / "private-copy.sqlite"
+        backup.hardlink_to(result / "index.sqlite")
+        with (
+            self.assertRaisesRegex(Problem, "INDEX"),
+            open_index(self.work, self.run_id, result.name),
+        ):
+            self.fail("unexpected hard link")
+        self.assertTrue(backup.is_file())
+
+    def test_repeated_builds_do_not_depend_on_run_path_or_time(self) -> None:
+        result = self.build()
+        moved = replace(self.request, work=self.root / "Папка 100% #2")
+        other = export(moved)
+        folder = build_index(moved, other.name)
+        self.assertNotEqual(self.run_id, other.name)
+        self.assertEqual(
+            (result / "index.sqlite").read_bytes(), (folder / "index.sqlite").read_bytes()
+        )
+        with open_index(moved.work, other.name, folder.name) as sql:
+            self.assertEqual(sql.execute("SELECT count(*) FROM objects").fetchone()[0], 20)
+
+    def test_change_during_final_input_checks_cannot_seal(self) -> None:
+        def mutate(line: str) -> None:
+            if "check_inputs" in line:
+                self.cf.write_bytes(b"changed")
+
+        with self.assertRaisesRegex(Problem, "INPUT_CHANGED"):
+            self.build(Progress(mutate))
+        self.assertFalse(list(self.run_dir.glob("i*/complete.json")))
+
     def test_untrusted_path_and_existing_files(self) -> None:
         result = self.build()
         before = (result / "index.sqlite").read_bytes()

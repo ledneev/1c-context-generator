@@ -21,6 +21,7 @@ CONFIG = "Configuration.xml"
 INDEX = "ConfigDumpInfo.xml"
 BLOCK = 65536
 MAX_ITEMS = 100_000
+MAX_PENDING_XML = 2 << 20
 
 
 class XmlEvents(Protocol):
@@ -210,6 +211,7 @@ def _read(
     decoder = codecs.getincrementaldecoder("utf-8-sig")() if path.suffix.lower() == ".bsl" else None
     digest = hashlib.sha256()
     total = 0
+    parsed = 0
     with path.open("rb") as stream:
         while data := stream.read(BLOCK):
             progress.check()
@@ -217,6 +219,14 @@ def _read(
             total += len(data)
             if parser:
                 parser.Parse(data, False)
+                # Expat can buffer an unfinished attribute or comment across reads.
+                # During deferred reparsing the reported offset can briefly be -1.
+                parsed = max(parsed, parser.CurrentByteIndex)
+                require(
+                    total - parsed <= MAX_PENDING_XML,
+                    "XML_LIMIT",
+                    "Превышен лимит незавершённой конструкции XML.",
+                )
             if decoder:
                 decoder.decode(data, False)
     if parser:
