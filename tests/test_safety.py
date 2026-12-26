@@ -152,6 +152,52 @@ class SafetyTests(Sandbox):
             ws.clean()
         self.assertTrue(db.exists())
 
+    def test_cleanup_of_known_service_files_created_by_the_child(self) -> None:
+        def service_files(*args):
+            result = self.success(*args)
+            db = args[1] / "ib"
+            if args[0].name == "create":
+                (db / "1Cv8Log").mkdir()
+                (db / "1Cv8Log/1Cv8.lgf").write_bytes(b"synthetic")
+                (db / "1Cv8snc.1CD").write_bytes(b"dummy")
+                (db / "1Cv8.1CD.cfl").touch()
+            elif args[0].name == "load_base":
+                (db / "1Cv8Log" / ("1" * 14 + ".lgp")).write_bytes(b"event")
+            return result
+
+        self.invoke.side_effect = service_files
+        run = export(replace(self.request, clean=True))
+        for folder in ("in", "tmp", "ib"):
+            self.assertFalse((run / folder).exists())
+        self.assertTrue((run / "logs/create.log").exists())
+        self.assertEqual(reuse(self.request, run.name), run)
+
+    def test_matching_name_between_commands_does_not_authorize_deletion(self) -> None:
+        def insert(message: str) -> None:
+            if "load_base" in message:
+                db = next(self.work.glob("*/ib"))
+                (db / "1Cv8snc.1CD").write_bytes(b"foreign")
+
+        with self.assertRaises(Problem):
+            export(replace(self.request, clean=True), Progress(insert))
+        target = next(self.work.glob("*/ib/1Cv8snc.1CD"))
+        self.assertEqual(target.read_bytes(), b"foreign")
+        self.assertTrue((target.parent / "1Cv8.1CD").exists())
+
+    def test_unknown_file_inside_database_log_survives(self) -> None:
+        def nested(*args):
+            result = self.success(*args)
+            if args[0].name == "create":
+                logs = args[1] / "ib/1Cv8Log"
+                logs.mkdir()
+                (logs / "private.txt").write_bytes(b"keep")
+            return result
+
+        self.invoke.side_effect = nested
+        with self.assertRaisesRegex(Problem, "CLEANUP"):
+            export(replace(self.request, clean=True))
+        self.assertEqual(next(self.work.glob("*/ib/1Cv8Log/private.txt")).read_bytes(), b"keep")
+
     def test_marker_rechecked_between_steps(self) -> None:
         def tamper(*args):
             self.success(*args)

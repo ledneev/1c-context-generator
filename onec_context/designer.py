@@ -160,7 +160,7 @@ def check_log(path: Path) -> int:
 def execute(
     command: Command, ws: Workspace, progress: Progress, record: dict, timeout: float | None
 ) -> None:
-    ws.check_services()
+    before = ws.before_command()
     root = ws.root
     for name in ("in", "tmp", "logs", "ib"):
         require(check_path(root / name).is_dir(), "PATH", "Неверный рабочий каталог.")
@@ -172,12 +172,11 @@ def execute(
         require(not any(db.parent.iterdir()), "DATABASE", "Каталог базы занят.")
     else:
         require(regular(check_path(db).lstat()), "DATABASE", "Нет временной базы.")
-        ws.remember(db)
     if "/DumpConfigToFiles" in command.args:
         target = check_path(Path(command.args[command.args.index("/DumpConfigToFiles") + 1]))
         require(not any(target.iterdir()), "STALE", "Каталог выгрузки занят.")
     if "/LoadCfg" in command.args:
-        copy = check_path(Path(command.args[command.args.index("/LoadCfg") + 1]))
+        copy = Path(command.args[command.args.index("/LoadCfg") + 1])
         ws.unchanged(copy)
 
     record["log"] = command.log.relative_to(root).as_posix()
@@ -207,4 +206,5 @@ def execute(
         "Нет непустого файла временной базы.",
     )
     ws.remember(db)
+    ws.record_auxiliary(before)
     record["db_bytes"] = db.stat().st_size

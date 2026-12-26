@@ -19,6 +19,17 @@ GIB = 1 << 30
 CHUNK = 1 << 20
 RUN_ID = re.compile(r"r[0-9a-f]{10}")
 WORK_MARK = b"1c-context-generator workspace v1\n"
+# Names observed after the training platform closed an isolated database.
+DB_AUXILIARY = {
+    "1Cv8snc.1CD",
+    "1Cv8.1CD.cfl",
+    "1Cv8.1CL.cfl",
+    "1Cv8.cgr.cfl",
+    "1Cv8snc.1CD.cfl",
+    "1Cv8snc.1CL.cfl",
+    "1Cv8tmp.1CD.cfl",
+    "1Cv8tmp.1CL.cfl",
+}
 
 
 def plain(info: os.stat_result) -> bool:
@@ -299,17 +310,17 @@ class Workspace:
                 "Служебный каталог заменён.",
             )
 
-    def check_services(self) -> None:
+    def check_services(self) -> set[Path]:
         """Only inspect the small folders passed to 1C, never follow a link."""
         self.check()
         todo = [self.root / p for p in ("in", "ib", "tmp", "logs")]
-        count = 0
+        seen: set[Path] = set()
         while todo:
             for entry in todo.pop().iterdir():
-                count += 1
+                seen.add(entry)
                 info = entry.lstat()
                 require(
-                    count <= 10000
+                    len(seen) <= 10000
                     and plain(info)
                     and (regular(info) or stat.S_ISDIR(info.st_mode)),
                     "PATH",
@@ -317,6 +328,35 @@ class Workspace:
                 )
                 if stat.S_ISDIR(info.st_mode):
                     todo.append(entry)
+        return seen
+
+    def record_auxiliary(self, before: set[Path]) -> None:
+        """Track known database side files created during a successful child run."""
+        db = self.root / "ib"
+        logs = db / "1Cv8Log"
+        for path in self.check_services():
+            if path in before and path not in self._owned:
+                continue
+            info = path.lstat()
+            if path == logs and stat.S_ISDIR(info.st_mode):
+                self._folders[logs] = stamp(info)[:2]
+            elif (
+                regular(info)
+                and (path.suffix != ".cfl" or info.st_size == 0)
+                and (
+                    (path.parent == db and path.name in DB_AUXILIARY)
+                    or (
+                        path.parent == logs and re.fullmatch(r"1Cv8\.lgf|[0-9]{14}\.lgp", path.name)
+                    )
+                )
+            ):
+                self._owned[path] = stamp(info)
+
+    def before_command(self) -> set[Path]:
+        existing = self.check_services()
+        for path in self._owned:
+            self.unchanged(path)
+        return existing
 
     def unchanged(self, path: Path) -> None:
         info = check_path(path).lstat()
@@ -348,11 +388,19 @@ class Workspace:
 
     def clean(self) -> None:
         """No recursive delete and no accepting a cleanup path from the command line."""
-        self.check()
+        self.check_services()
         folders = [self.root / p for p in ("ib", "in", "tmp")]
+        logs = self.root / "ib/1Cv8Log"
+        if logs in self._folders:
+            folders.insert(0, logs)
+        require(
+            all(p in self._folders for p in folders),
+            "OWNER",
+            "Очистка возможна только в создавшем каталоги процессе.",
+        )
         for folder in folders:
             check_path(folder)
-        entries = {item for folder in folders for item in folder.iterdir()}
+        entries = {item for folder in folders for item in folder.iterdir() if item not in folders}
         require(
             entries == self._owned.keys() and bool(entries),
             "CLEANUP",
