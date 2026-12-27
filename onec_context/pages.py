@@ -17,7 +17,7 @@ from .storage import check_path, plain, regular, space, stamp
 MAX_PAGE = 64 * 1024
 _PATH = re.compile(r"(?:[a-z0-9][a-z0-9-]*/){0,5}[a-z0-9][a-z0-9-]*\.md")
 _DEVICE = re.compile(r"(?:^|/)(?:con|prn|aux|nul|com\d|lpt\d)(?:/|\.)")
-_LINK = re.compile(r"\[([\w .·№–—→←ёЁ-]+)\]\(((?:\.\./)*[a-z0-9/-]+\.md)\)")
+_LINK = re.compile(r"\[([\w .·№–—→←?-]+)\]\(((?:\.\./)*[a-z0-9/-]+\.md)\)")
 _FENCE = re.compile(r"^```text\n(?:[0-9]+\+? \| [^\n]*\n)+```$", re.MULTILINE)
 _INLINE = re.compile(r"`[^`\n]+`")
 _UNSAFE = re.compile(r"[`\[\]<>!\x00-\x08\x0b-\x1f]|://|www\.|[\w.+-]+@[\w-]+\.", re.IGNORECASE)
