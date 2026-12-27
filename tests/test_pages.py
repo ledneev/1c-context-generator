@@ -1,6 +1,7 @@
 """Checks on the final Markdown bytes, independent of any configuration."""
 
 import sqlite3
+import sys
 from contextlib import closing
 from unittest.mock import patch
 
@@ -126,14 +127,21 @@ class PageTests(Sandbox):
 
     def test_reject_symlink_before_writing(self) -> None:
         folder = self.out / "base"
+        target = self.root / "Другой каталог"
+        target.mkdir()
         try:
-            folder.symlink_to(self.root, target_is_directory=True)
+            folder.symlink_to(target, target_is_directory=True)
         except OSError:
-            # Developer mode may be disabled on Windows. The same check rejects a foreign dir.
-            folder.mkdir()
+            # A directory junction also exercises an actual reparse point on Windows
+            # when the account lacks the privilege to create symbolic links.
+            if sys.platform != "win32":
+                raise
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(folder))
         with self.assertRaisesRegex(Problem, "MARKDOWN|PATH"):
             self.book.write("base/x.md", b"# Bad\n")
-        self.assertFalse((self.root / "x.md").exists())
+        self.assertEqual(list(target.iterdir()), [])
 
     def test_no_absolute_path_control_or_line_break_in_data(self) -> None:
         text = data("`\n\t\u202e" + "Z" + ":\\tmp\\other" + "\x00" + "\\\\server\\dir")

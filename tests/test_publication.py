@@ -1,6 +1,8 @@
 """Negative acceptance at the publication boundary."""
 
+import _thread
 import json
+import signal
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -9,6 +11,7 @@ from unittest.mock import patch
 from onec_context.cli import main
 from onec_context.errors import Problem
 from onec_context.markdown import Release, build_markdown
+from onec_context.pages import Book
 from onec_context.progress import Progress
 from tests.markdown_sample import BODY, MarkdownCase
 
@@ -144,6 +147,31 @@ class PublicationTests(MarkdownCase):
         with self.assertRaisesRegex(Problem, "MARKDOWN"):
             self.build(Progress(change))
         self.assertFalse(list(self.out.glob("p*")))
+
+    def test_cli_sigint_during_final_read_and_retry(self) -> None:
+        original = self.build()
+        previous = signal.getsignal(signal.SIGINT)
+        tick = Book._tick
+
+        def interrupt(book: Book, count: int) -> None:
+            if book.progress.step == "markdown_publish" and count == 5:
+                # Dispatch only to this interpreter, never to the process group.
+                _thread.interrupt_main(signal.SIGINT)
+            tick(book, count)
+
+        with patch.object(Book, "_tick", interrupt):
+            code, out, error = self.cli()
+        self.assertEqual(code, 130)
+        self.assertNotIn("OK", out)
+        self.assertIn("CANCELLED", error)
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
+        self.assertEqual(list(self.out.glob("p*")), [original.root])
+        (pending,) = self.out.glob(".building-*")
+        journal = self.snapshot / pending.name.removeprefix(".building-") / "status.json"
+        state = json.loads(journal.read_text("utf8"))
+        self.assertEqual((state["status"], state["step"]), ("cancelled", "markdown_publish"))
+        self.assertEqual(self.cli()[0], 0)
+        self.assertEqual(len(list(self.out.glob("p*"))), 2)
 
     def test_missing_cards_cannot_pass_even_if_no_file_created(self) -> None:
         with patch("onec_context.cards.cards"), self.assertRaisesRegex(Problem, "MARKDOWN"):
