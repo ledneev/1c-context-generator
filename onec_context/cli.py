@@ -49,6 +49,12 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--cfe", action=_SingleInput, type=Path, help="дополнительный файл CFE")
         if action != "index":
             sub.add_argument("--platform", type=Path, help="полный путь к 1cv8t.exe или 1cv8.exe")
+        else:
+            sub.add_argument(
+                "--from-index",
+                action=_SingleInput,
+                help="использовать проверенную опись этапа 3 этого же снимка в новом индексе",
+            )
         sub.add_argument(
             "--work",
             type=Path,
@@ -126,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "export":
             root = export(request, progress)
         elif args.action == "index":
-            folder = build_index(request, args.run_id, progress)
+            folder = build_index(request, args.run_id, progress, from_index=args.from_index)
             root = folder.parent
             extra = f" index_id={folder.name} index_bytes={(folder / DB).stat().st_size}"
         else:

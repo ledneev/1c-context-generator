@@ -18,6 +18,10 @@ class Recorder:
         self.tags: list[tuple[str, int]] = []
         self.bodies: list[str] = []
         self.ends: list[str] = []
+        self.chunks: list[str] = []
+
+    def bsl(self, data: str) -> None:
+        self.chunks.append(data)
 
     def xml(self, path: str, root: str, attrs: dict[str, str], line: int) -> "Recorder | None":
         self.tags.append((root, line))
@@ -50,6 +54,7 @@ class SnapshotTests(Sandbox):
         with patch.object(Path, "open", autospec=True, side_effect=read) as opening:
             actual = inspect_tree(base, "base", Progress(), reader)
         self.assertEqual(opening.call_count, expected["files"])
+        self.assertEqual("".join(reader.chunks), (base / MODULE).read_bytes().decode("utf-8-sig"))
         self.assertEqual(expected, actual)
         self.assertEqual(len(reader.files), expected["files"])
         self.assertEqual(

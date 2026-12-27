@@ -117,6 +117,9 @@ class Layer:
         self.issue(reason, root, line)
         return None
 
+    def bsl(self, data: str) -> None:
+        """The XML-only inventory does not interpret BSL."""
+
     def file(self, path: str, size: int, digest: bytes) -> None:
         p = PurePosixPath(path)
         suffix = p.suffix.lower()
@@ -309,16 +312,19 @@ class Inventory:
         self._owners()
         self.progress.update(step="index_coverage")
         self._coverage()
-        self.progress.update(step="index_check")
-        require(
-            self.sql.execute("PRAGMA foreign_key_check").fetchone() is None,
-            "INVENTORY",
-            "Нарушена связь между записями индекса.",
-        )
-        require(
-            self.sql.execute("PRAGMA quick_check").fetchone() == ("ok",),
-            "INVENTORY",
-            "Повреждён индекс SQLite.",
-        )
-        self.sql.commit()
-        self.progress.check()
+
+
+def verify_database(sql: sqlite3.Connection, progress: Progress) -> None:
+    progress.update(step="index_check")
+    require(
+        sql.execute("PRAGMA foreign_key_check").fetchone() is None,
+        "INVENTORY",
+        "Нарушена связь между записями индекса.",
+    )
+    require(
+        sql.execute("PRAGMA quick_check").fetchone() == ("ok",),
+        "INVENTORY",
+        "Повреждён индекс SQLite.",
+    )
+    sql.commit()
+    progress.check()

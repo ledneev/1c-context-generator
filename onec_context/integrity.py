@@ -39,6 +39,8 @@ class TreeSink(Protocol):
 
     def xml(self, path: str, root: str, attrs: dict[str, str], line: int) -> XmlEvents | None: ...
 
+    def bsl(self, data: str) -> None: ...
+
     def file(self, path: str, size: int, digest: bytes) -> None: ...
 
 
@@ -228,11 +230,15 @@ def _read(
                     "Превышен лимит незавершённой конструкции XML.",
                 )
             if decoder:
-                decoder.decode(data, False)
+                chunk = decoder.decode(data, False)
+                if sink is not None:
+                    sink.bsl(chunk)
     if parser:
         parser.Parse(b"", True)
     if decoder:
-        decoder.decode(b"", True)
+        tail = decoder.decode(b"", True)
+        if sink is not None and tail:
+            sink.bsl(tail)
     valid(total == info.st_size and stamp(path.lstat()) == stamp(info))
     return digest.digest()
 

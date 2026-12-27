@@ -1,6 +1,7 @@
 """Sealing, safety and offline reproducibility of the private database."""
 
 import hashlib
+import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -8,7 +9,8 @@ from unittest.mock import patch
 
 from onec_context.errors import Problem
 from onec_context.index import build_index, open_index
-from onec_context.pipeline import export
+from onec_context.inventory import Inventory, verify_database
+from onec_context.pipeline import export, open_snapshot
 from onec_context.progress import Progress
 from tests.synthetic import MODULE, Sandbox, add_metadata, make_tree
 
@@ -30,6 +32,70 @@ class IndexTests(Sandbox):
 
     def build(self, progress: Progress | None = None) -> Path:
         return build_index(self.request, self.run_id, progress)
+
+    def legacy(self, *, mismatch: bool = False) -> Path:
+        """Create a small sealed v1 inventory using the original XML reader."""
+        folder = self.run_dir / "ifedcba9876"
+        folder.mkdir()
+        db = folder / "index.sqlite"
+        progress = Progress()
+        with open_snapshot(self.request, self.run_id, progress) as snapshot:
+            sql = sqlite3.connect(db)
+            try:
+                inv = Inventory(sql, progress)
+                snapshot.inspect(inv.layer)
+                inv.finish(snapshot.manifest["layers"], snapshot.manifest["inputs"])
+                if mismatch:
+                    sql.execute("UPDATE files SET bytes=0 WHERE id=1")
+                verify_database(sql, progress)
+            finally:
+                sql.close()
+        seal = {
+            "schema": 1,
+            "tool_version": "0.3.0",
+            "paired": True,
+            "run_id": self.run_id,
+            "index_id": folder.name,
+            "manifest_sha256": hashlib.sha256((self.run_dir / "run.json").read_bytes()).hexdigest(),
+            "bytes": db.stat().st_size,
+            "sha256": hashlib.sha256(db.read_bytes()).hexdigest(),
+        }
+        (folder / "complete.json").write_text(json.dumps(seal), encoding="utf-8")
+        return folder
+
+    def test_from_index_preserves_stage_three_and_revalidates_inputs(self) -> None:
+        old = self.legacy()
+        before = {p: p.read_bytes() for p in old.iterdir()}
+        with open_index(self.work, self.run_id, old.name) as sql:
+            self.assertEqual(sql.execute("PRAGMA user_version").fetchone()[0], 1)
+        cached = build_index(self.request, self.run_id, from_index=old.name)
+        fresh = self.build()
+        with (
+            open_index(self.work, self.run_id, cached.name) as left,
+            open_index(self.work, self.run_id, fresh.name) as right,
+        ):
+            self.assertEqual(left.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(list(left.iterdump()), list(right.iterdump()))
+        with self.assertRaisesRegex(Problem, "INDEX"):
+            build_index(self.request, self.run_id, from_index=cached.name)
+        (self.run_dir / "extension" / MODULE).write_bytes(b"// changed")
+        with self.assertRaisesRegex(Problem, "INDEX|INTEGRITY"):
+            build_index(self.request, self.run_id, from_index=old.name)
+        self.cf.write_bytes(b"changed")
+        with self.assertRaisesRegex(Problem, "INPUT_CHANGED"):
+            build_index(self.request, self.run_id, from_index=old.name)
+        self.assertEqual({p: p.read_bytes() for p in old.iterdir()}, before)
+        self.select.assert_not_called()
+        self.invoke.assert_not_called()
+
+    def test_from_index_rejects_mismatched_inventory_and_corrupt_seal(self) -> None:
+        old = self.legacy(mismatch=True)
+        with self.assertRaisesRegex(Problem, "INDEX"):
+            build_index(self.request, self.run_id, from_index=old.name)
+        (old / "complete.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(Problem, "INDEX"):
+            build_index(self.request, self.run_id, from_index=old.name)
+        self.assertEqual(list(self.run_dir.glob("i*/complete.json")), [old / "complete.json"])
 
     def test_two_builds_same_database_without_designer(self) -> None:
         before = {
@@ -111,7 +177,7 @@ class IndexTests(Sandbox):
             progress = Progress(stop, interval=0)
             return progress
 
-        for step in ("verify_base", "index_owners", "index_check", "seal_index"):
+        for step in ("verify_base", "index_owners", "index_modules", "index_check", "seal_index"):
             with self.subTest(step=step), self.assertRaisesRegex(Problem, "CANCELLED"):
                 self.build(cancellation(step))
         self.assertFalse(list(self.run_dir.glob("i*/complete.json")))

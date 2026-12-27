@@ -14,8 +14,8 @@ from .progress import Progress, peak_working_set
 from .storage import Workspace, free_bytes, parse_json, read_small, save_json, space
 
 SCHEMA = 1
-# Both writers produce the same sealed schema, file digest and verification evidence.
-COMPATIBLE_WRITERS = ("0.2.0", "0.3.0")
+# These writers produce the same acquisition schema, file digest and verification evidence.
+COMPATIBLE_WRITERS = ("0.2.0", "0.3.0", "0.4.0")
 
 
 def utc_now() -> str:

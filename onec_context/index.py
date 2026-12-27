@@ -12,9 +12,11 @@ from pathlib import Path
 
 from . import __version__
 from .errors import Problem, require
-from .inventory import SCHEMA, Inventory
+from .inventory import SCHEMA as XML_SCHEMA
+from .inventory import Inventory, verify_database
 from .manifest import verified_manifest
 from .metadata import packed
+from .modules import Modules
 from .pipeline import Request, open_snapshot
 from .progress import Progress
 from .storage import (
@@ -30,6 +32,8 @@ from .storage import (
 )
 
 INDEX_ID = re.compile(r"i[0-9a-f]{10}")
+SCHEMA = 2
+WRITERS = {XML_SCHEMA: "0.3.0", SCHEMA: __version__}
 DB = "index.sqlite"
 SEAL = "complete.json"
 
@@ -87,12 +91,14 @@ def _connect(path: Path, progress: Progress, *, write: bool) -> Iterator[sqlite3
         raise Problem("SQLITE", "Не удалось записать или прочитать локальный индекс.") from exc
 
 
-def _seal(ws: Workspace, folder: Path, paired: bool, progress: Progress) -> dict:
+def _seal(
+    ws: Workspace, folder: Path, paired: bool, progress: Progress, schema: int = SCHEMA
+) -> dict:
     info = fingerprint(folder / DB, progress)
     ws.check()
     return {
-        "schema": SCHEMA,
-        "tool_version": __version__,
+        "schema": schema,
+        "tool_version": WRITERS[schema],
         "paired": paired,
         "run_id": ws.root.name,
         "index_id": folder.name,
@@ -104,7 +110,33 @@ def _seal(ws: Workspace, folder: Path, paired: bool, progress: Progress) -> dict
     }
 
 
-def build_index(request: Request, run_id: str, progress: Progress | None = None) -> Path:
+def _copy_inventory(
+    sql: sqlite3.Connection, work: Path, run_id: str, index_id: str, progress: Progress
+) -> None:
+    def report(status: int, remaining: int, total: int) -> None:
+        progress.update(f"{total - remaining}/{total}")
+        space(work)
+
+    with open_index(work, run_id, index_id, progress) as old:
+        require(
+            old.execute("PRAGMA user_version").fetchone()[0] == XML_SCHEMA,
+            "INDEX",
+            "Для --from-index требуется проверенный индекс этапа 3.",
+        )
+        progress.update(step="copy_inventory")
+        old.backup(sql, pages=2048, progress=report)
+    sql.execute("PRAGMA foreign_keys=OFF")
+    sql.execute("PRAGMA temp_store=MEMORY")
+    sql.execute("PRAGMA cache_size=-32768")
+
+
+def build_index(
+    request: Request,
+    run_id: str,
+    progress: Progress | None = None,
+    *,
+    from_index: str | None = None,
+) -> Path:
     progress = progress or Progress()
     require(request.platform is None, "PLATFORM", "Индексация не требует выбора платформы.")
     with open_snapshot(request, run_id, progress) as snapshot:
@@ -122,10 +154,17 @@ def build_index(request: Request, run_id: str, progress: Progress | None = None)
         file_id = stamp(path.lstat())[:2]
         _members(folder, False)
         with _connect(path, progress, write=True) as sql:
-            inventory = Inventory(sql, progress)
-            snapshot.inspect(inventory.layer)
+            inventory = None
+            if from_index is None:
+                inventory = Inventory(sql, progress)
+            else:
+                _copy_inventory(sql, request.work, run_id, from_index, progress)
+            modules = Modules(sql, progress, inventory)
+            snapshot.inspect(modules.layer)
             space(folder)
-            inventory.finish(manifest["layers"], manifest["inputs"])
+            modules.finish(manifest["layers"], manifest["inputs"])
+            sql.execute(f"PRAGMA user_version={SCHEMA}")
+            verify_database(sql, progress)
         progress.update(step="seal_index")
         _members(folder, False)
         seal = _seal(ws, folder, request.cfe is not None, progress)
@@ -158,11 +197,13 @@ def open_index(
     paired = saved.get("paired") is True
     _valid(saved.get("paired") is paired)
     manifest = verified_manifest(ws, paired)
-    _valid(saved == _seal(ws, folder, paired, progress))
+    schema = saved.get("schema", -1)
+    _valid(type(schema) is int and schema in WRITERS)
+    _valid(saved == _seal(ws, folder, paired, progress, schema))
     _members(folder, True)
     progress.check()
     with _connect(folder / DB, progress, write=False) as sql:
-        _valid(sql.execute("PRAGMA user_version").fetchone()[0] == SCHEMA)
+        _valid(sql.execute("PRAGMA user_version").fetchone()[0] == schema)
         sources = sql.execute("SELECT * FROM sources ORDER BY layer LIMIT 3").fetchall()
         _valid([r["layer"] for r in sources] == sorted(manifest["layers"]))
         for row in sources:
