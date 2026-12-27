@@ -4,7 +4,9 @@ import sqlite3
 from contextlib import closing
 from uuid import UUID
 
+from onec_context import navigation
 from onec_context.changes import relate_changes
+from onec_context.index import SCHEMA
 from onec_context.integrity import inspect_tree
 from onec_context.inventory import Inventory, verify_database
 from onec_context.mapping import relate_objects
@@ -56,6 +58,7 @@ class ChangeTests(Sandbox):
         modules.finish(counts)
         relate_objects(sql, progress)
         relate_changes(sql, progress)
+        sql.execute(f"PRAGMA user_version={SCHEMA}")
         verify_database(sql, progress)
         return sql
 
@@ -117,6 +120,22 @@ class ChangeTests(Sandbox):
         self.assertEqual(
             self.outcome(different_roles=True), ("unavailable", "missing_module", None)
         )
+
+    def test_signature_conflict_explains_parameter_position_in_either_direction(self) -> None:
+        db = self.compare(ext=HOOK.replace("Val TestArg = 1", "TestArg"))
+        db.row_factory = sqlite3.Row
+        for row in db.execute("SELECT id FROM methods ORDER BY id"):
+            detail = list(navigation.method(db, row["id"]))
+            evidence = next(r for r in detail if r["record"] == "method_candidate")
+            self.assertEqual(evidence["signature_ok"], 0)
+            self.assertEqual(
+                evidence["signature_differences"],
+                [
+                    {"field": "by_value", "parameter": 1},
+                    {"field": "default", "parameter": 1},
+                ],
+            )
+            self.assertIsNone(next(r["base_method_id"] for r in detail if r["record"] == "change"))
 
     def test_kinds_and_locations_of_separate_changes(self) -> None:
         kinds = ["Перед", "After", "Вместо", "ИзменениеИКонтроль"]

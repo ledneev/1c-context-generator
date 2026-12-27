@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 
+from .changes import signature_differences
 from .errors import require
 from .index import SCHEMA
 
@@ -251,4 +252,13 @@ def method(sql: sqlite3.Connection, method_id: int) -> Iterator[dict]:
         (method_id, method_id, method_id),
     ):
         yield link
-        yield from _records(sql, "method_candidate", _METHOD_CANDIDATES, (link["annotation_id"],))
+        for candidate in _records(
+            sql, "method_candidate", _METHOD_CANDIDATES, (link["annotation_id"],)
+        ):
+            candidate["signature_differences"] = []
+            if not candidate["signature_ok"]:
+                fields = "SELECT kind,async,params FROM methods WHERE id=?"
+                source = sql.execute(fields, (link["source_method_id"],)).fetchone()
+                target = sql.execute(fields, (candidate["base_method_id"],)).fetchone()
+                candidate["signature_differences"] = signature_differences(source, target)
+            yield candidate

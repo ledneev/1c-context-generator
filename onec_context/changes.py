@@ -36,10 +36,20 @@ def _rows(sql: sqlite3.Connection, query: str, args: tuple = ()) -> Iterator[sql
     yield from cursor.execute(query, args)
 
 
-def _signature(method: sqlite3.Row) -> tuple:
-    # Parameter names and export are recorded separately from positional compatibility.
-    params = json.loads(method["params"])
-    return (method["kind"], method["async"], [(p["by_value"], p["default"]) for p in params])
+def signature_differences(source: sqlite3.Row, target: sqlite3.Row) -> list[dict]:
+    """Explain positional differences without repeating literal default values."""
+    result: list[dict] = []
+    for field in ("kind", "async"):
+        if source[field] != target[field]:
+            result.append({"field": field})
+    left, right = json.loads(source["params"]), json.loads(target["params"])
+    if len(left) != len(right):
+        result.append({"field": "parameter_count"})
+    for position, (a, b) in enumerate(zip(left, right), 1):
+        for field in ("by_value", "default"):
+            if a[field] != b[field]:
+                result.append({"field": field, "parameter": position})
+    return result
 
 
 def _names(method: sqlite3.Row) -> list[str]:
@@ -50,7 +60,7 @@ def _compare(
     sql: sqlite3.Connection, source: sqlite3.Row, target: sqlite3.Row
 ) -> tuple[str, str, int | None]:
     context = source["context"] == target["context"]
-    signature = _signature(source) == _signature(target)
+    signature = not signature_differences(source, target)
     conditional = any(row["conditions"] != "[]" for row in (source, target))
     complete = all(not row["partial"] and row["end_line"] for row in (source, target))
     sql.execute(
