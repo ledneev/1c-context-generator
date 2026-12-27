@@ -217,7 +217,7 @@ def check_work(work: Path, *, create: bool) -> Path:
         "Служебные каталоги и входы нельзя использовать для работы.",
     )
     for parent in (path, *path.parents):
-        forbidden = ["1Cv8.1CD", "ConfigDumpInfo.xml", "owner.json"]
+        forbidden = ["1Cv8.1CD", "ConfigDumpInfo.xml", "owner.json", ".releases"]
         if parent != path:
             forbidden.append(".workspace")
         for marker_name in forbidden:
@@ -225,7 +225,9 @@ def check_work(work: Path, *, create: bool) -> Path:
                 (parent / marker_name).lstat()
             except FileNotFoundError:
                 continue
-            raise Problem("PATH", "Нельзя работать внутри базы, выгрузки или другого запуска.")
+            raise Problem(
+                "PATH", "Нельзя работать внутри базы, выгрузки, выпуска или другого запуска."
+            )
     if create:
         path.mkdir(mode=0o700, exist_ok=True)
     require(path.is_dir(), "PATH", "Нужен рабочий каталог.")

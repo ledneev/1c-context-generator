@@ -179,7 +179,6 @@ def build_markdown(
             check()
             book.verify()
             state.update(pages=book.count, bytes=book.size)
-        progress.update(step="markdown_publish")
         progress.check()
         snapshot.workspace.check()
         check()

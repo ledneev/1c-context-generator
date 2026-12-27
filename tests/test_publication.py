@@ -171,6 +171,27 @@ class PublicationTests(MarkdownCase):
         self.assertEqual(next(self.out.glob("p*/keep")).read_text(), "mine")
         self.assertFalse(list(self.out.glob("p*/index.md")))
 
+    def test_change_at_publish_boundary_cannot_introduce_a_foreign_file(self) -> None:
+        def inject(line: str) -> None:
+            if "markdown_publish" in line:
+                root = next(self.out.glob(".building-*"))
+                (root / "unexpected.txt").write_text("unrelated", encoding="utf8")
+
+        with self.assertRaisesRegex(Problem, "MARKDOWN"):
+            self.build(Progress(inject))
+        self.assertFalse(list(self.out.glob("p*")))
+
+    def test_page_replacement_during_reachability_is_caught(self) -> None:
+        def inject(line: str) -> None:
+            if "markdown_reachability" in line:
+                index = next(self.out.glob(".building-*/index.md"))
+                raw = index.read_bytes()
+                index.write_bytes(raw.replace(b"index", b"other", 1))
+
+        with self.assertRaisesRegex(Problem, "MARKDOWN"):
+            self.build(Progress(inject))
+        self.assertFalse(list(self.out.glob("p*")))
+
     def test_output_must_be_separate_short_and_owned(self) -> None:
         folder = self.root / "foreign"
         folder.mkdir()

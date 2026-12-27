@@ -76,20 +76,19 @@ class Source:
     def _boundary(self) -> None:
         m = self.upcoming
         if m and m["first"] == self.number:
-            self._send()
+            self._send(self.number - 1)
             self.title = self._heading(m)
             self.until = m["end_line"] or m["header_end"]
             self.upcoming = next(self.methods, None)
             self.guide.counts["method_bodies"] += 1
         elif self.until and self.number > self.until:
-            self._send()
+            self._send(self.number - 1)
             self.title = b""
             self.until = 0
 
-    def _send(self, continues: bool = False) -> None:
+    def _send(self, last: int, *, continues: bool = False) -> None:
         if not self.block:
             return
-        last = self.number if continues else self.number - 1
         heading = self.title or "## Прочий текст модуля".encode()
         info = f"\n\nФрагмент {lines(self.start, last)}"
         if continues:
@@ -109,11 +108,7 @@ class Source:
         raw = (prefix + visible(text) + "\n").encode()
         if len(self.block) + len(self.title) + len(raw) + 256 > self.pager.capacity:
             # The incoming physical line belongs to the next part unless already split.
-            if not self.split:
-                self.number -= 1
-            self._send(continues=True)
-            if not self.split:
-                self.number += 1
+            self._send(self.number if self.split else self.number - 1, continues=True)
         if not self.block:
             self.start = self.number
         self.block.extend(raw)
@@ -147,10 +142,9 @@ class Source:
         if self.tail or self.split:
             self._piece("", True)
         valid(self.number == self.row["lines"] and self.number > 0 and self.upcoming is None)
-        self.number += 1
-        self._send()
+        self._send(self.number)
         self.pager.finish()
-        self.guide.counts["source_lines"] += self.number - 1
+        self.guide.counts["source_lines"] += self.number
         self.guide.counts["texts"] += 1
 
 

@@ -101,6 +101,11 @@ class PageTests(Sandbox):
         with self.assertRaisesRegex(Problem, "MARKDOWN"):
             self.book.verify()
 
+    def test_bad_utf8_is_rejected_before_publication(self) -> None:
+        with self.assertRaisesRegex(Problem, "UTF-8"):
+            self.book.write("index.md", b"# bad\xff\n")
+        self.assertFalse((self.out / "index.md").exists())
+
     def test_reject_truncated_or_foreign_file(self) -> None:
         self.book.write("index.md", b"# Entry\n")
         extra = self.out / "notes.md"

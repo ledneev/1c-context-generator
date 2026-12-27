@@ -33,7 +33,10 @@ def reconcile(guide: Guide) -> None:
         "object_candidates",
         "method_candidates",
     ):
-        valid(seen[table] == guide.sql.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+        valid(
+            seen[table] == guide.sql.execute(f"SELECT count(*) FROM {table}").fetchone()[0],
+            f"Не совпало число записей {table}.",
+        )
     for name, query in (
         ("bytes", "SELECT sum(bytes) FROM files"),
         ("children", "SELECT count(*) FROM objects WHERE owner_id IS NOT NULL"),
@@ -47,7 +50,10 @@ def reconcile(guide: Guide) -> None:
         ),
         ("mappings", "SELECT count(*) FROM objects WHERE layer='extension'"),
     ):
-        valid(seen[name] == guide.sql.execute(query).fetchone()[0])
+        valid(
+            seen[name] == guide.sql.execute(query).fetchone()[0],
+            f"Расхождение при проверке покрытия {name}.",
+        )
     valid(seen["objects"] == seen["by_kind"] == seen["by_name"])
     valid(seen["modules"] == seen["by_module"])
     valid(seen["methods"] == seen["method_bodies"])

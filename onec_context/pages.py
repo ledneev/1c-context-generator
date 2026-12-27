@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from functools import lru_cache
 from pathlib import Path
 
-from .errors import require
+from .errors import Problem, require
 from .progress import Progress
 from .storage import check_path, plain, regular, space, stamp
 
@@ -30,8 +30,10 @@ _LOCAL = re.compile(
 )
 
 
-def valid(ok: object) -> None:
-    require(ok, "MARKDOWN", "Нарушена целостность страниц, разметки или переходов.")
+def valid(
+    ok: object, reason: str = "Нарушена целостность страниц, разметки или переходов."
+) -> None:
+    require(ok, "MARKDOWN", reason)
 
 
 def key(*parts: str) -> str:
@@ -101,7 +103,7 @@ def targets(path: str, text: str) -> Iterator[str]:
     # A source line always starts with its number, so it cannot close a fence.
     plain_text = _FENCE.sub("", text) if "```" in text else text
     plain_text = _INLINE.sub("", plain_text)
-    valid(not _UNSAFE.search(_LINK.sub("", plain_text)))
+    valid(not _UNSAFE.search(_LINK.sub("", plain_text)), "Недопустимая разметка вне данных.")
     directory = posixpath.dirname(path)
     for match in _LINK.finditer(plain_text):
         address = match[2]
@@ -146,8 +148,8 @@ class Book:
             if current not in self._dirs:
                 try:
                     current.mkdir(mode=0o700)
-                except FileExistsError:
-                    valid(False)
+                except FileExistsError as exc:
+                    raise Problem("MARKDOWN", "Обнаружен посторонний подкаталог.") from exc
                 self._dirs[current] = stamp(current.lstat())[:2]
             self._check(current)
         return current / parts[-1]
@@ -158,15 +160,34 @@ class Book:
             self.progress.update(f"{count} стр. · {self.size >> 20} МиБ")
             space(self.root)
 
+    def _address(self, path: str) -> int:
+        # A link can precede its target. Such a reservation still needs a body.
+        row = self.db.execute("SELECT id FROM pages WHERE path=?", (path,)).fetchone()
+        if row is not None:
+            return row[0]
+        result = self.db.execute("INSERT INTO pages(path) VALUES(?)", (path,))
+        assert result.lastrowid is not None
+        return result.lastrowid
+
     def write(self, path: str, body: bytes) -> None:
         self._tick(self.count)
         _path(path)
-        valid(0 < len(body) <= MAX_PAGE)
+        valid(0 < len(body) <= MAX_PAGE, "Пустая страница или превышен лимит 64 КиБ.")
+        try:
+            text = body.decode("utf8")
+        except UnicodeDecodeError as exc:
+            raise Problem("MARKDOWN", "Страница содержит недопустимые байты UTF-8.") from exc
+        source = self._address(path)
+        outgoing = sorted(set(targets(path, text)))
         added = self.db.execute(
-            "INSERT OR IGNORE INTO pages(path,bytes,digest) VALUES(?,?,?)",
-            (path, len(body), hashlib.sha256(body).digest()),
+            "UPDATE pages SET bytes=?,digest=? WHERE id=? AND digest IS NULL",
+            (len(body), hashlib.sha256(body).digest(), source),
         )
-        valid(added.rowcount == 1)
+        valid(added.rowcount == 1, "Повтор адреса страницы.")
+        self.db.executemany(
+            "INSERT INTO edges VALUES(?,?)",
+            ((source, self._address(target)) for target in outgoing),
+        )
         with self._file(path).open("xb") as stream:
             stream.write(body)
         self.size += len(body)
@@ -187,31 +208,12 @@ class Book:
                     yield path, entry.path
 
     def verify(self) -> None:
-        """Check exact membership, hashes and UTF-8 before traversing the actual link graph."""
+        """Check the graph of the rendered bytes, then compare every file to those bytes."""
         self.progress.update(step="markdown_verify")
-        self.db.execute("DELETE FROM edges")
-        seen = 0
-        for path, file in self._walk(self.root):
-            self._tick(seen)
-            row = self.db.execute(
-                "SELECT id,bytes,digest FROM pages WHERE path=?", (path,)
-            ).fetchone()
-            valid(row is not None)
-            with open(file, "rb") as stream:
-                raw = stream.read(MAX_PAGE + 1)
-            valid(len(raw) == row[1] and hashlib.sha256(raw).digest() == row[2])
-            try:
-                text = raw.decode("utf8")
-            except UnicodeDecodeError:
-                valid(False)
-                raise
-            for target in set(targets(path, text)):
-                inserted = self.db.execute(
-                    "INSERT INTO edges SELECT ?,id FROM pages WHERE path=?", (row[0], target)
-                )
-                valid(inserted.rowcount == 1)
-            seen += 1
-        valid(seen == self.count and seen > 0)
+        total, written = self.db.execute("SELECT count(*),count(digest) FROM pages").fetchone()
+        valid(
+            total == written == self.count and total > 0, "Выпуск пуст или отсутствует цель ссылки."
+        )
         self.progress.update(step="markdown_reachability")
         reachable = self.db.execute("""
             WITH RECURSIVE reachable(id) AS (
@@ -219,8 +221,22 @@ class Book:
                 UNION SELECT e.dst FROM edges e JOIN reachable r ON e.src=r.id
             ) SELECT count(*) FROM reachable
         """).fetchone()[0]
-        valid(reachable == seen)
+        valid(reachable == total, "Обнаружены страницы, недостижимые из index.md.")
         self.db.commit()
+        self.progress.update(step="markdown_publish")
+        seen = 0
+        for path, file in self._walk(self.root):
+            self._tick(seen)
+            row = self.db.execute("SELECT bytes,digest FROM pages WHERE path=?", (path,)).fetchone()
+            valid(row is not None, "В каталог выпуска добавлен посторонний файл.")
+            with open(file, "rb") as stream:
+                raw = stream.read(MAX_PAGE + 1)
+            valid(
+                len(raw) == row[0] and hashlib.sha256(raw).digest() == row[1],
+                "Страница изменилась после записи.",
+            )
+            seen += 1
+        valid(seen == total, "Число страниц на диске не совпало с реестром.")
         self.progress.check()
 
 
