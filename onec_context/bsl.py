@@ -124,7 +124,9 @@ def _lex(text: str, quoted: bool) -> tuple[str, str, bool]:
             parts.append(text[pos:start] + "_")
             pos = start + 1
             quoted = True
-    return text.rstrip(), "".join(parts).rstrip(), quoted
+    mask = "".join(parts).rstrip()
+    # Whitespace inside an unfinished literal is part of the default value.
+    return text[: len(mask)], mask, quoted
 
 
 def _parameters(raw: str, masked: str) -> tuple[Parameter, ...] | None:

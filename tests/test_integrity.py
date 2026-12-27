@@ -24,6 +24,12 @@ class IntegrityTests(Sandbox):
         (self.base / MODULE).write_bytes(b"\xef\xbb\xbf")
         self.assertNotEqual(a["sha256"], self.verify()["sha256"])
 
+    def test_truncated_bom_and_invalid_utf8_are_not_empty_modules(self) -> None:
+        for data in (b"\xef", b"\xef\xbb", b"\xff", b"prefix\xd0"):
+            (self.base / MODULE).write_bytes(data)
+            with self.subTest(data=data), self.assertRaisesRegex(Problem, "BSL_ENCODING"):
+                self.verify()
+
     def test_empty_or_incomplete_tree(self) -> None:
         empty = self.root / "empty"
         empty.mkdir()
@@ -109,7 +115,7 @@ class IntegrityTests(Sandbox):
         file.write_bytes(b"/" * 65535 + "Я".encode())
         self.verify()
         file.write_bytes(b"/" * 65535 + "Я".encode()[:1])
-        with self.assertRaisesRegex(Problem, "INTEGRITY"):
+        with self.assertRaisesRegex(Problem, "BSL_ENCODING"):
             self.verify()
 
     def test_limit_pending_xml_token_but_allow_large_text_and_cdata(self) -> None:

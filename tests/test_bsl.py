@@ -18,6 +18,15 @@ def scan(
 
 
 class Declarations(unittest.TestCase):
+    def test_multiline_default_keeps_spaces_before_newline_and_export_boundary(self) -> None:
+        text = 'Procedure Example(P = "text  \n|phrase", Q=2) Export\nEndProcedure\n'
+        methods, issues, _, _ = scan(text, 1)
+        self.assertEqual(issues, [])
+        self.assertEqual(methods[0].params[0].default, '"text  \n|phrase"')
+        self.assertEqual(methods[0].params[1].default, "2")
+        self.assertEqual(methods[0].header, text.split("\nEndProcedure")[0])
+        self.assertTrue(methods[0].exported)
+
     def test_variable_context_is_not_a_method_annotation(self) -> None:
         methods, issues, _, _ = scan(
             "&НаКлиенте\nПерем Тест;\n&AtServer\nVar Foo;\nProcedure A()\nEndProcedure"

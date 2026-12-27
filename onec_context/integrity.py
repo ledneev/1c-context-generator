@@ -237,6 +237,9 @@ def _read(
         parser.Parse(b"", True)
     if decoder:
         tail = decoder.decode(b"", True)
+        # Some utf-8-sig decoders still buffer a one- or two-byte BOM prefix
+        # after the final call. Only a complete BOM is an empty BSL body.
+        require(not decoder.getstate()[0], "BSL_ENCODING", "Оборвана метка UTF-8 в BSL.")
         if sink is not None and tail:
             sink.bsl(tail)
     valid(total == info.st_size and stamp(path.lstat()) == stamp(info))
@@ -268,6 +271,8 @@ def inspect_tree(root: Path, layer: str, progress: Progress, sink: TreeSink | No
             bsl += int(name.lower().endswith(".bsl"))
             progress.update(f"{files} файлов, {total >> 20} МиБ")
         evidence.verify(layer)
+    except UnicodeDecodeError as e:
+        raise Problem("BSL_ENCODING", "Не удалось декодировать модуль BSL как UTF-8.") from e
     except (OSError, ValueError, LookupError, expat.ExpatError) as e:
         raise Problem("INTEGRITY", "Не удалось проверить XML, кодировку или файлы слоя.") from e
     return {
