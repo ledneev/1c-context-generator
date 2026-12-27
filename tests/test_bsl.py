@@ -64,11 +64,11 @@ class Declarations(unittest.TestCase):
         methods, issues, _, _ = scan(
             'Procedure A()\nPrint("x; EndProcedure"); // EndProcedure\n'
             'Print("x"); EndProcedure // real\n'
-            "Функция Пример() Экспорт Возврат 1; КонецФункции\n"
+            "Функция СинтетикаОднойСтроки() Экспорт Возврат 1; КонецФункции\n"
         )
         self.assertEqual(issues, [])
         self.assertEqual([(m.line, m.end) for m in methods], [(1, 3), (4, 4)])
-        self.assertEqual(methods[1].header, "Функция Пример() Экспорт")
+        self.assertEqual(methods[1].header, "Функция СинтетикаОднойСтроки() Экспорт")
 
     def test_split_anywhere_bilingual(self) -> None:
         text = (
