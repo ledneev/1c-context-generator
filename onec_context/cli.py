@@ -7,12 +7,19 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, reports
+from . import __version__, navigation, reports
 from .discovery import discover
 from .errors import Problem
 from .index import DB, build_index, open_index
 from .pipeline import Request, export, reuse
 from .progress import Progress, peak_working_set
+
+_PAGES = {
+    "modules": "список модулей, доступность и привязка",
+    "methods": "объявления BSL и диапазоны строк",
+    "mappings": "сопоставление объектов расширения с основой",
+    "changes": "изменения методов по аннотациям расширения",
+}
 
 
 class _SingleInput(argparse.Action):
@@ -74,21 +81,44 @@ def parser() -> argparse.ArgumentParser:
         ("stats", "сводка инвентаря и покрытия"),
         ("find", "найти объекты в одном слое"),
         ("card", "прочитать карточку объекта"),
+        *_PAGES.items(),
+        ("module", "диагностика модуля и диапазоны правок"),
+        ("method", "объявление, аннотации и связи с другими методами"),
     ):
         sub = group.add_parser(action, help=description + " (закрытый JSONL)", allow_abbrev=False)
         sub.add_argument("--work", type=Path, default=Path(".work"), help="рабочий каталог")
         sub.add_argument("--run-id", required=True, help="ID успешной выгрузки")
         sub.add_argument("--index-id", required=True, help="ID готового индекса")
-        if action == "find":
-            sub.add_argument("--layer", choices=("base", "extension"), default="base")
-            sub.add_argument("--kind", required=True, help="вид объекта, например Catalog")
-            sub.add_argument("--name", help="точное локальное имя")
+        if action == "find" or action in _PAGES:
             sub.add_argument("--limit", type=int, default=50, help="число результатов от 1 до 100")
             sub.add_argument(
                 "--offset", type=int, default=0, help="пропустить первые N результатов"
             )
-        elif action == "card":
-            sub.add_argument("--object-id", required=True, type=int, help="числовой id из find")
+        if action in ("find", "modules", "methods"):
+            sub.add_argument(
+                "--layer",
+                choices=("base", "extension"),
+                default="base" if action == "find" else None,
+            )
+        if action in ("find", "mappings"):
+            sub.add_argument(
+                "--kind", required=action == "find", help="вид объекта, например Catalog"
+            )
+        if action in ("find", "methods"):
+            sub.add_argument("--name", help="полное локальное имя объекта или метода")
+        if action in ("card", "modules", "methods", "changes"):
+            sub.add_argument("--object-id", required=action == "card", type=int, help="ID из find")
+        if action in ("module", "methods"):
+            sub.add_argument(
+                "--module-id", required=action == "module", type=int, help="ID из modules"
+            )
+        if action == "method":
+            sub.add_argument("--method-id", required=True, type=int, help="ID из methods")
+        if action == "modules":
+            sub.add_argument("--role", help="роль модуля, например form")
+            sub.add_argument("--content", choices=("text", "binary", "bom_only", "missing"))
+        if action in ("mappings", "changes"):
+            sub.add_argument("--status", help="точный статус из stats")
     return tool
 
 
@@ -98,6 +128,25 @@ def _report(args: argparse.Namespace, progress: Progress) -> None:
             records = reports.stats(sql)
         elif args.action == "find":
             records = reports.find(sql, args.layer, args.kind, args.name, args.limit, args.offset)
+        elif args.action == "module":
+            records = navigation.module(sql, args.module_id)
+        elif args.action == "method":
+            records = navigation.method(sql, args.method_id)
+        elif args.action in _PAGES:
+            filters = {
+                k: getattr(args, k, None)
+                for k in (
+                    "layer",
+                    "kind",
+                    "name",
+                    "object_id",
+                    "module_id",
+                    "role",
+                    "content",
+                    "status",
+                )
+            }
+            records = navigation.page(sql, args.action, args.limit, args.offset, **filters)
         else:
             records = reports.card(sql, args.object_id)
         for record in records:
@@ -110,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     progress = Progress(lambda line: print(line, file=sys.stderr, flush=True))
     previous = signal.signal(signal.SIGINT, lambda *_: progress.cancel())
     try:
-        if args.action in ("stats", "find", "card"):
+        if args.action in ("stats", "find", "card", "module", "method") or args.action in _PAGES:
             _report(args, progress)
             return 0
         if args.action == "platforms":

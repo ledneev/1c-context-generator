@@ -4,6 +4,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 
+from . import navigation
 from .errors import require
 
 _OBJECTS = """
@@ -34,6 +35,8 @@ def _records(sql: sqlite3.Connection, record: str, query: str, args: tuple = ())
 def stats(sql: sqlite3.Connection) -> Iterator[dict]:
     for key, query in _STATS.items():
         yield from _records(sql, key, query)
+    if navigation.available(sql):
+        yield from navigation.stats(sql)
 
 
 def find(
@@ -103,3 +106,5 @@ def card(sql: sqlite3.Connection, object_id: int) -> Iterator[dict]:
     """,
         args,
     )
+    if navigation.available(sql):
+        yield from navigation.for_object(sql, object_id)

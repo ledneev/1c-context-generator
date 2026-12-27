@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from onec_context import navigation, reports
 from onec_context.errors import Problem
 from onec_context.index import build_index, open_index
 from onec_context.inventory import Inventory, verify_database
@@ -68,6 +69,10 @@ class IndexTests(Sandbox):
         before = {p: p.read_bytes() for p in old.iterdir()}
         with open_index(self.work, self.run_id, old.name) as sql:
             self.assertEqual(sql.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertTrue(list(reports.stats(sql)))
+            self.assertTrue(list(reports.card(sql, 1)))
+            with self.assertRaisesRegex(Problem, "INDEX"):
+                list(navigation.page(sql, "methods", 50, 0))
         cached = build_index(self.request, self.run_id, from_index=old.name)
         fresh = self.build()
         with (

@@ -5,11 +5,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
+from uuid import UUID
 
 from onec_context.cli import main
 from onec_context.index import build_index
 from onec_context.pipeline import export
-from tests.synthetic import Sandbox, add_metadata, make_tree
+from tests.synthetic import MODULE, OBJECT, Sandbox, add_metadata, make_tree
+from tests.test_modules import insert, write
 
 
 class ReportTests(Sandbox):
@@ -20,6 +22,20 @@ class ReportTests(Sandbox):
         def metadata(root: Path, extension: bool) -> None:
             make_tree(root, extension)
             add_metadata(root)
+            if extension:
+                insert(
+                    root / f"CommonModules/{OBJECT}.xml",
+                    "</Properties>",
+                    "<ObjectBelonging>Adopted</ObjectBelonging>"
+                    f"<ExtendedConfigurationObject>{UUID(int=3)}</ExtendedConfigurationObject>",
+                )
+                write(
+                    root / MODULE,
+                    '&После("СчётТеста")\nПроцедура НоваяПроба()\n'
+                    "#Вставка\n// synthetic body\n#КонецВставки\nКонецПроцедуры\n",
+                )
+            else:
+                write(root / MODULE, "Процедура СчётТеста() Экспорт\nКонецПроцедуры\n")
 
         self.enterContext(patch("tests.synthetic.make_tree", side_effect=metadata))
         self.run_dir = export(self.request)
@@ -112,3 +128,101 @@ class ReportTests(Sandbox):
     def test_reader_refuses_unsealed_index_before_printing(self) -> None:
         (self.folder / "complete.json").write_bytes(b"{}")
         self.report("stats", success=False)
+
+    def test_from_changes_to_source_and_back(self) -> None:
+        rows = self.report("changes", "--status", "matched")
+        self.assertEqual(len(rows), 1)
+        change = rows[0]
+        self.assertEqual(
+            (change["kind"], change["source_line"], change["base_line"]), ("after", 2, 1)
+        )
+        self.assertEqual(change["source_path"], MODULE.as_posix())
+        self.assertEqual(change["base_path"], MODULE.as_posix())
+        for field in ("source_method_id", "base_method_id"):
+            method = self.report("method", "--method-id", str(change[field]))
+            self.assertEqual(method[0]["id"], change[field])
+            self.assertEqual(method[0]["params"], [])
+            self.assertEqual(method[0]["conditions"], [])
+            self.assertEqual([x for x in method if x["record"] == "change"], rows)
+            self.assertEqual(
+                [x["signature_ok"] for x in method if x["record"] == "method_candidate"], [1]
+            )
+            self.assertNotIn("synthetic body", repr(method))
+            if field == "source_method_id":
+                self.assertEqual(
+                    [x["kind"] for x in method if x["record"] == "annotation"], ["after"]
+                )
+                self.assertEqual([x["end_line"] for x in method if x["record"] == "edit"], [5])
+        self.assertEqual(self.report("changes", "--status", "ambiguous"), [])
+
+    def test_confirmed_and_unresolved_are_not_mixed_on_base_card(self) -> None:
+        catalog = self.report("find", "--kind", "Catalog")[0]
+        card = self.report("card", "--object-id", str(catalog["id"]))
+        pending = [row for row in card if row["record"] == "mapping"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["status"], "not_found")
+        self.assertIsNone(pending[0]["base_id"])
+        self.assertEqual(pending[0]["candidates"], 1)
+        self.assertTrue(all(row["layer"] == "base" for row in card if row["record"] == "child"))
+        self.assertEqual(
+            [row["by_name"] for row in card if row["record"] == "object_candidate"], [1]
+        )
+
+    def test_empty_and_unknown_queries(self) -> None:
+        self.report("method", "--method-id", "9" * 40, success=False)
+        self.report("module", "--module-id", "999", success=False)
+        self.report("changes", "--object-id", "0", success=False)
+        self.assertEqual(self.report("mappings", "--status", "' OR 1=1 --"), [])
+        self.assertEqual(self.report("methods", "--name", "DoesNotExist"), [])
+
+    def test_layer_module_and_method_filters(self) -> None:
+        modules = self.report("modules", "--layer", "base", "--role", "common")
+        self.assertEqual(len(modules), 1)
+        m = modules[0]
+        self.assertEqual((m["path"], m["methods"], m["lines"]), (MODULE.as_posix(), 1, 2))
+        self.assertEqual(self.report("module", "--module-id", str(m["id"]))[0], m)
+        methods = self.report("methods", "--layer", "base", "--module-id", str(m["id"]))
+        self.assertEqual(self.report("methods", "--name", "сЧёТтеСТА"), methods)
+        self.assertEqual(methods[0]["exported"], 1)
+        self.assertEqual(self.report("methods", "--layer", "extension", "--name", "СчётТеста"), [])
+        self.assertEqual(self.report("methods", "--name", "' OR 1=1 --"), [])
+        self.assertEqual(len(self.report("modules", "--content", "binary")), 2)
+        self.assertEqual(
+            self.report("methods", "--limit", "1", "--offset", "1"), self.report("methods")[1:2]
+        )
+        self.report("module", "--module-id", "0", success=False)
+        self.report("method", "--method-id", "5000", success=False)
+        self.report("methods", "--module-id", "-1", success=False)
+        self.report("mappings", "--offset", "-2", success=False)
+
+    def test_mapping_both_cards_keep_layers_distinct(self) -> None:
+        rows = self.report("mappings", "--kind", "CommonModule", "--status", "confirmed")
+        self.assertEqual(len(rows), 1)
+        relation = rows[0]
+        self.assertEqual(relation["target_uuid"], str(UUID(int=3)))
+        self.assertEqual(relation["uuid"], str(UUID(int=4)))
+        for field in ("object_id", "base_id"):
+            key = str(relation[field])
+            card = self.report("card", "--object-id", key)
+            self.assertEqual([x for x in card if x["record"] == "mapping"], rows)
+            self.assertEqual(
+                [x["same_owner"] for x in card if x["record"] == "object_candidate"], [1]
+            )
+            self.assertEqual(
+                [x for x in card if x["record"] == "module"],
+                self.report("modules", "--object-id", key),
+            )
+            self.assertEqual(
+                [x for x in card if x["record"] == "change"],
+                self.report("changes", "--object-id", key),
+            )
+        self.assertEqual(
+            len(self.report("mappings", "--kind", "Catalog", "--status", "not_found")), 1
+        )
+
+    def test_navigation_totals_do_not_expose_method_names(self) -> None:
+        rows = self.report("stats")
+        self.assertEqual(sum(r["methods"] for r in rows if r["record"] == "method_stats"), 2)
+        self.assertEqual(sum(r["changes"] for r in rows if r["record"] == "change_stats"), 1)
+        self.assertEqual(sum(r["objects"] for r in rows if r["record"] == "mapping_stats"), 10)
+        self.assertNotIn("СчётТеста", str(rows))
