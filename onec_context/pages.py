@@ -156,8 +156,9 @@ class Book:
 
     def _tick(self, count: int) -> None:
         self.progress.check()
-        if count % 256 == 0:
+        if count % 16 == 0:
             self.progress.update(f"{count} стр. · {self.size >> 20} МиБ")
+        if count % 256 == 0:
             space(self.root)
 
     def _address(self, path: str) -> int:

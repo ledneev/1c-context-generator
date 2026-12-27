@@ -17,6 +17,7 @@ class Progress:
         self._next = self.start
         self.interval = interval
         self.step = "start"
+        self._detail = ""
 
     @property
     def elapsed(self) -> float:
@@ -33,10 +34,13 @@ class Progress:
         self.check()
         if step is not None:
             self.step = step
+        # A long SQL statement may trigger the next update between page writes.
+        if step is not None or detail:
+            self._detail = detail
         now = time.monotonic()
         if self._emit and (step is not None or now >= self._next):
             self._next = now + self.interval
-            self._emit(f"[{self.elapsed:.1f} с] {self.step} {detail}".rstrip())
+            self._emit(f"[{self.elapsed:.1f} с] {self.step} {self._detail}".rstrip())
 
 
 class _MemoryCounters(ctypes.Structure):

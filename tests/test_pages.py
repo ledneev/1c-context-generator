@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from unittest.mock import patch
 
 from onec_context.errors import Problem
 from onec_context.pages import MAX_PAGE, Book, Pager, data, link, targets, values
@@ -155,3 +156,16 @@ class PageTests(Sandbox):
         self.book.progress.cancel()
         with self.assertRaisesRegex(Problem, "CANCELLED"):
             self.book.verify()
+
+    def test_sql_poll_keeps_latest_page_count_until_next_phase(self) -> None:
+        messages: list[str] = []
+        with patch("onec_context.progress.time.monotonic", return_value=1) as now:
+            progress = Progress(messages.append, interval=10)
+            progress.update(step="markdown_cards")
+            progress.update("256 стр.")
+            self.assertEqual(len(messages), 1)
+            now.return_value = 12
+            progress.update()
+            self.assertIn("256 стр.", messages[-1])
+            progress.update(step="markdown_coverage")
+            self.assertNotIn("256", messages[-1])
