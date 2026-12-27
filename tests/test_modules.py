@@ -103,6 +103,16 @@ class ModuleTests(Sandbox):
             [("version_conflict", "binary"), ("version_conflict", "text")],
         )
 
+    def test_impossible_role_does_not_inherit_owner_from_path_only(self) -> None:
+        write(self.base / MODULE.with_name("ObjectModule.bsl"), "Procedure A()\nEndProcedure")
+        self.build()
+        self.assertEqual(
+            self.sql.execute("""
+            SELECT object_id,binding FROM modules WHERE role='object' AND content='text'
+        """).fetchone(),
+            (None, "unresolved"),
+        )
+
     def test_scanner_events_are_bound_to_actual_file(self) -> None:
         text = (
             "//" + "я" * 32758 + "\r\n"

@@ -34,6 +34,15 @@ class Marker:
 
 
 def _marker(sql: sqlite3.Connection, oid: int, name: str) -> Marker:
+    # An unrecognised representation cannot prove that the marker is absent.
+    if sql.execute(
+        """
+        SELECT 1 FROM issues WHERE object_id=? AND reason IN ('foreign_node','unknown_node')
+        AND (tag=? OR tag LIKE ?) LIMIT 1
+    """,
+        (oid, name, "%|" + name),
+    ).fetchone():
+        return Marker(valid=False)
     rows = sql.execute(
         """
         SELECT id,state,value FROM properties WHERE object_id=? AND name=? ORDER BY id LIMIT 2

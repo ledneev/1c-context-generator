@@ -53,6 +53,24 @@ _KINDS = {
     "common": {"CommonModule"},
     "command": {"Command", "CommonCommand"},
 }
+_SPECIAL_OWNERS = {"Configuration"}.union(*_KINDS.values())
+
+
+def _compatible(kind: str, role: str) -> bool:
+    if role in _ROOT_ROLES:
+        return kind == "Configuration"
+    if role in _KINDS:
+        return kind in _KINDS[role]
+    if role == "record_set":
+        return kind in {
+            "InformationRegister",
+            "AccumulationRegister",
+            "CalculationRegister",
+            "AccountingRegister",
+        }
+    if role == "value_manager":
+        return kind == "Constant"
+    return kind not in _SPECIAL_OWNERS
 
 
 class Reader:
@@ -166,9 +184,7 @@ def _owner(sql: sqlite3.Connection, layer: str, path: str, role: str | None) -> 
             (parent[0], parts[-3]),
         ).fetchall()
         return rows[0] if len(rows) == 1 else None
-    if (role in _ROOT_ROLES) != (parent[3] == "Configuration"):
-        return None
-    if role in _KINDS and parent[3] not in _KINDS[role]:
+    if not _compatible(parent[3], role):
         return None
     return parent
 
@@ -251,6 +267,8 @@ def _missing(sql: sqlite3.Connection) -> None:
             role = "module"
         if not role:
             continue
+        if owner and not _compatible(owner[1], role):
+            binding = "version_conflict"
         if (
             oid is not None
             and sql.execute(

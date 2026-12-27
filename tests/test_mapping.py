@@ -210,3 +210,12 @@ class MappingTests(unittest.TestCase):
         self.match()
         self.assertEqual(self.result(ext)[0], "insufficient")
         self.assertEqual(self.candidates(ext), [(obj, 1, 1, 0)])
+
+    def test_foreign_marker_is_not_evidence_of_an_addition(self) -> None:
+        key = self.add(self.ext, "Catalog", "SpecNew", 30)
+        self.sql.execute(
+            "INSERT INTO issues VALUES(NULL,2,?,'foreign_node',?,8)",
+            (key, "urn:synthetic|ExtendedConfigurationObject"),
+        )
+        self.match()
+        self.assertEqual(self.result(key), ("insufficient", None, "invalid_marker"))
