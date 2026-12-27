@@ -35,7 +35,7 @@ from .storage import (
 
 INDEX_ID = re.compile(r"i[0-9a-f]{10}")
 SCHEMA = 2
-WRITERS = {XML_SCHEMA: "0.3.0", SCHEMA: __version__}
+WRITERS = {XML_SCHEMA: ("0.3.0",), SCHEMA: ("0.4.0", "0.5.0")}
 DB = "index.sqlite"
 SEAL = "complete.json"
 
@@ -86,6 +86,7 @@ def _connect(path: Path, progress: Progress, *, write: bool) -> Iterator[sqlite3
                 sql.execute("PRAGMA temp_store=MEMORY")
             yield sql
     except sqlite3.Error as exc:
+        progress.check()
         if stopped is not None:
             raise stopped from exc
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
@@ -94,13 +95,18 @@ def _connect(path: Path, progress: Progress, *, write: bool) -> Iterator[sqlite3
 
 
 def _seal(
-    ws: Workspace, folder: Path, paired: bool, progress: Progress, schema: int = SCHEMA
+    ws: Workspace,
+    folder: Path,
+    paired: bool,
+    progress: Progress,
+    schema: int = SCHEMA,
+    writer: str = __version__,
 ) -> dict:
     info = fingerprint(folder / DB, progress)
     ws.check()
     return {
         "schema": schema,
-        "tool_version": WRITERS[schema],
+        "tool_version": writer,
         "paired": paired,
         "run_id": ws.root.name,
         "index_id": folder.name,
@@ -188,7 +194,12 @@ def build_index(
 
 @contextmanager
 def open_index(
-    work: Path, run_id: str, index_id: str, progress: Progress | None = None
+    work: Path,
+    run_id: str,
+    index_id: str,
+    progress: Progress | None = None,
+    *,
+    verify_on_close: bool = False,
 ) -> Iterator[sqlite3.Connection]:
     """Read an existing historical report. Rebuilding always rechecks the original files."""
     progress = progress or Progress()
@@ -203,7 +214,9 @@ def open_index(
     manifest = verified_manifest(ws, paired)
     schema = saved.get("schema", -1)
     _valid(type(schema) is int and schema in WRITERS)
-    _valid(saved == _seal(ws, folder, paired, progress, schema))
+    writer = saved.get("tool_version", "")
+    _valid(writer in WRITERS[schema])
+    _valid(saved == _seal(ws, folder, paired, progress, schema, writer))
     _members(folder, True)
     progress.check()
     with _connect(folder / DB, progress, write=False) as sql:
@@ -217,3 +230,9 @@ def open_index(
                 and row["input_sha256"] == manifest["inputs"][layer]["sha256"]
             )
         yield sql
+    if verify_on_close:
+        progress.update(step="recheck_index")
+        _members(folder, True)
+        _valid(
+            saved == read_json(folder / SEAL) == _seal(ws, folder, paired, progress, schema, writer)
+        )

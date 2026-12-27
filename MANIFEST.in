@@ -1,1 +1,1 @@
-include tests/__init__.py tests/synthetic.py
+include tests/__init__.py tests/synthetic.py tests/markdown_sample.py
