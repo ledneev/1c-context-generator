@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "1c-context-generator"
-version = "0.4.0"
-description = "Local acquisition and indexing of 1C:Enterprise source trees for an offline knowledge base"
+version = "0.5.0"
+description = "Offline Markdown knowledge bases from 1C:Enterprise configurations and extensions"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

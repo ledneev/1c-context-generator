@@ -11,6 +11,7 @@ from . import __version__, navigation, reports
 from .discovery import discover
 from .errors import Problem
 from .index import DB, build_index, open_index
+from .markdown import build_markdown
 from .pipeline import Request, export, reuse
 from .progress import Progress, peak_working_set
 
@@ -38,7 +39,7 @@ class _SingleInput(argparse.Action):
 def parser() -> argparse.ArgumentParser:
     tool = argparse.ArgumentParser(
         prog="onec-context",
-        description="Локальная выгрузка и индексация исходников 1С.",
+        description="Локальная выгрузка 1С, индексация и сборка Markdown.",
         allow_abbrev=False,
     )
     tool.add_argument("--version", action="version", version=__version__)
@@ -48,13 +49,24 @@ def parser() -> argparse.ArgumentParser:
         ("export", "новая выгрузка во временной ИБ"),
         ("reuse", "перепроверить снимок без запуска 1С"),
         ("index", "проверить снимок и собрать новый локальный индекс SQLite"),
+        ("markdown", "собрать и проверить новый приватный выпуск Markdown"),
     ):
         sub = group.add_parser(action, help=description, allow_abbrev=False)
         sub.add_argument(
             "--cf", action=_SingleInput, required=True, type=Path, help="входной файл CF"
         )
         sub.add_argument("--cfe", action=_SingleInput, type=Path, help="дополнительный файл CFE")
-        if action != "index":
+        if action == "markdown":
+            sub.add_argument(
+                "--index-id", action=_SingleInput, required=True, help="ID готового индекса схемы 2"
+            )
+            sub.add_argument(
+                "--output",
+                action=_SingleInput,
+                type=Path,
+                help="отдельный каталог для выпусков (по умолчанию output)",
+            )
+        elif action != "index":
             sub.add_argument("--platform", type=Path, help="полный путь к 1cv8t.exe или 1cv8.exe")
         else:
             sub.add_argument(
@@ -76,7 +88,9 @@ def parser() -> argparse.ArgumentParser:
                 help="убрать созданные копии и временную ИБ после проверки",
             )
         else:
-            sub.add_argument("--run-id", required=True, help="ID успешной выгрузки")
+            sub.add_argument(
+                "--run-id", action=_SingleInput, required=True, help="ID успешной выгрузки"
+            )
     for action, description in (
         ("stats", "сводка инвентаря и покрытия"),
         ("find", "найти объекты в одном слое"),
@@ -180,6 +194,15 @@ def main(argv: list[str] | None = None) -> int:
         extra = ""
         if args.action == "export":
             root = export(request, progress)
+        elif args.action == "markdown":
+            book = build_markdown(
+                request, args.run_id, args.index_id, args.output or Path("output"), progress
+            )
+            extra = (
+                f" index_id={args.index_id} release_id={book.root.name}"
+                f" pages={book.pages} markdown_bytes={book.size}"
+            )
+            root = request.work / args.run_id
         elif args.action == "index":
             folder = build_index(request, args.run_id, progress, from_index=args.from_index)
             root = folder.parent

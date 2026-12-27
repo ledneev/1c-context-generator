@@ -1,3 +1,3 @@
-"""Local acquisition and indexing of separate, verified Designer source trees."""
+"""Local acquisition, indexing and portable Markdown for verified Designer source trees."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
