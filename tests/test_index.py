@@ -177,7 +177,15 @@ class IndexTests(Sandbox):
             progress = Progress(stop, interval=0)
             return progress
 
-        for step in ("verify_base", "index_owners", "index_modules", "index_check", "seal_index"):
+        for step in (
+            "verify_base",
+            "index_owners",
+            "index_modules",
+            "index_mappings",
+            "index_changes",
+            "index_check",
+            "seal_index",
+        ):
             with self.subTest(step=step), self.assertRaisesRegex(Problem, "CANCELLED"):
                 self.build(cancellation(step))
         self.assertFalse(list(self.run_dir.glob("i*/complete.json")))

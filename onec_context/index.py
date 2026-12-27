@@ -11,10 +11,12 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from . import __version__
+from .changes import relate_changes
 from .errors import Problem, require
 from .inventory import SCHEMA as XML_SCHEMA
 from .inventory import Inventory, verify_database
 from .manifest import verified_manifest
+from .mapping import relate_objects
 from .metadata import packed
 from .modules import Modules
 from .pipeline import Request, open_snapshot
@@ -163,6 +165,8 @@ def build_index(
             snapshot.inspect(modules.layer)
             space(folder)
             modules.finish(manifest["layers"], manifest["inputs"])
+            relate_objects(sql, progress)
+            relate_changes(sql, progress)
             sql.execute(f"PRAGMA user_version={SCHEMA}")
             verify_database(sql, progress)
         progress.update(step="seal_index")
