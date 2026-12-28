@@ -35,7 +35,7 @@ from .storage import (
 
 INDEX_ID = re.compile(r"i[0-9a-f]{10}")
 SCHEMA = 2
-WRITERS = {XML_SCHEMA: ("0.3.0",), SCHEMA: ("0.4.0", "0.5.0", "0.6.0")}
+WRITERS = {XML_SCHEMA: ("0.3.0",), SCHEMA: ("0.4.0", "0.5.0", "0.6.0", "0.7.0")}
 DB = "index.sqlite"
 SEAL = "complete.json"
 

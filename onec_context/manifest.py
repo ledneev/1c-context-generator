@@ -15,7 +15,7 @@ from .storage import Workspace, free_bytes, parse_json, read_small, save_json, s
 
 SCHEMA = 1
 # These writers produce the same acquisition schema, file digest and verification evidence.
-COMPATIBLE_WRITERS = ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0")
+COMPATIBLE_WRITERS = ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0")
 
 
 def utc_now() -> str:

@@ -23,6 +23,8 @@
 !/docs/STAGE_04_REPORT.md
 !/docs/STAGE_05_REPORT.md
 !/docs/STAGE_06_REPORT.md
+!/docs/STAGE_07_REPORT.md
+!/docs/CONTEXT_BUILDER.md
 !/docs/CLI.md
 !/onec_context/
 !/onec_context/*.py
@@ -37,6 +39,8 @@ input/
 .research/
 .work/
 output/
+[cC][oO][nN][tT][eE][xX][tT].[mM][dD]
+graph-v1/
 unpacked/
 work/
 workspace/
