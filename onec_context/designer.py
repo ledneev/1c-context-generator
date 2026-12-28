@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .discovery import Platform
 from .errors import Problem, require
-from .progress import Progress, io_bytes, peak_working_set
+from .progress import Measures, Progress, io_bytes, peak_working_set
 from .storage import Workspace, check_path, read_small, regular, space
 
 
@@ -109,7 +109,7 @@ def invoke(
                 if transfers:
                     record["read_bytes"], record["written_bytes"] = transfers
                     detail += f", чтение/запись {transfers[0] >> 20}/{transfers[1] >> 20} МиБ"
-                progress.update(detail)
+                progress.update(detail, measures=Measures(free=remaining, peak_1c=peak))
                 next_sample = now + 1
             try:
                 child.wait(timeout=0.2)

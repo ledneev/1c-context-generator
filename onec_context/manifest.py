@@ -15,7 +15,7 @@ from .storage import Workspace, free_bytes, parse_json, read_small, save_json, s
 
 SCHEMA = 1
 # These writers produce the same acquisition schema, file digest and verification evidence.
-COMPATIBLE_WRITERS = ("0.2.0", "0.3.0", "0.4.0", "0.5.0")
+COMPATIBLE_WRITERS = ("0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0")
 
 
 def utc_now() -> str:
@@ -102,7 +102,7 @@ class Run:
             f.write(digest.encode("ascii"))
 
 
-def verified_manifest(ws: Workspace, paired: bool) -> dict:
+def verified_manifest(ws: Workspace, paired: bool | None) -> dict:
     ws.check()
     file = ws.root / "run.json"
     original = read_small(file, 256 * 1024, "MANIFEST")
@@ -113,6 +113,9 @@ def verified_manifest(ws: Workspace, paired: bool) -> dict:
         "Контрольная сумма манифеста не совпала.",
     )
     data = parse_json(original)
+    if paired is None:
+        # Listing a snapshot does not yet have any user-selected input files.
+        paired = isinstance(data.get("inputs"), dict) and "extension" in data["inputs"]
     layers = {"base", "extension"} if paired else {"base"}
 
     def validate(condition: object) -> None:

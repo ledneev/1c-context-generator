@@ -40,7 +40,16 @@ def _same_content(a: dict, b: dict) -> bool:
     return a["sha256"] == b.get("sha256") and a["bytes"] == b.get("bytes")
 
 
-def export(request: Request, progress: Progress | None = None) -> Path:
+def export_budget(originals: dict[str, Path]) -> int:
+    return 3 * GIB + 12 * sum(path.stat().st_size for path in originals.values())
+
+
+def export(
+    request: Request,
+    progress: Progress | None = None,
+    *,
+    created: Callable[[Path], None] | None = None,
+) -> Path:
     progress = progress or Progress()
     progress.update(step="preflight")
     require(
@@ -51,9 +60,8 @@ def export(request: Request, progress: Progress | None = None) -> Path:
     work = check_path(request.work, new=True)
     check_length(work)
     originals = inputs(request.cf, request.cfe, work)
-    total = sum(path.stat().st_size for path in originals.values())
     # Capacity planning heuristic, never an assumed upper bound.
-    initial = space(work.parent, 3 * GIB + 12 * total)
+    initial = space(work.parent, export_budget(originals))
     platform = select_platform(request.platform)
     require(
         not platform.exe.is_relative_to(work),
@@ -66,6 +74,8 @@ def export(request: Request, progress: Progress | None = None) -> Path:
     paired = request.cfe is not None
     copies = {"base": root / "in/base.cf", "extension": root / "in/extension.cfe"}
     try:
+        if created is not None:
+            created(root)
         progress.update(f"{platform.version} {platform.arch}, {root.name}", step="workspace")
         if paired:
             ws.create_folder("extension")

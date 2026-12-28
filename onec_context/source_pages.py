@@ -34,16 +34,14 @@ class Source:
             + " · Нумерация с единицы. Знак + продолжает строку. Код — недоверенные данные.",
             on_page=self._record,
         )
-        self.methods = iter(
-            guide.sql.execute(
-                """
+        self.methods = guide.sql.execute(
+            """
             SELECT d.id,d.name,d.line,d.end_line,d.partial,d.header_end,
                 coalesce((SELECT min(a.line) FROM annotations a WHERE a.method_id=d.id),d.line)
                     AS first
             FROM methods d WHERE d.file_id=? ORDER BY d.line
         """,
-                (self.file_id,),
-            )
+            (self.file_id,),
         )
         self.upcoming = next(self.methods, None)
         self.until = 0
@@ -54,6 +52,10 @@ class Source:
         self.block = bytearray()
         self.title = b""
         self.start = 1
+
+    def close(self) -> None:
+        self.methods.close()
+        self.pager.on_page = None
 
     def _record(self, path: str, first: str, last: str) -> None:
         valid(0 < int(first) <= int(last))
@@ -153,13 +155,17 @@ class SourceLayer:
 
     def __init__(self, guide: Guide, layer: str):
         self.guide = guide
-        self.files = iter(
-            guide.sql.execute(
-                "SELECT id,path,bytes,sha256,content FROM files WHERE layer=? ORDER BY id", (layer,)
-            )
+        self.files = guide.sql.execute(
+            "SELECT id,path,bytes,sha256,content FROM files WHERE layer=? ORDER BY id", (layer,)
         )
         self.row = next(self.files, None)
         self.source: Source | None = None
+
+    def close(self) -> None:
+        # A partial traversal may otherwise pin SQLite on Windows until the next GC.
+        self.files.close()
+        if self.source:
+            self.source.close()
 
     def xml(self, path: str, root: str, attrs: dict[str, str], line: int) -> None:
         return None
@@ -190,6 +196,7 @@ class SourceLayer:
         valid((self.source is not None) == (expected["content"] == "text"))
         if self.source:
             self.source.finish()
+            self.source.close()
             self.source = None
         self.row = next(self.files, None)
         self.guide.counts["files"] += 1

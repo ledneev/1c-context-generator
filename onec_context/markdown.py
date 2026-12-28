@@ -33,10 +33,10 @@ def _exists(path: Path) -> bool:
         return False
 
 
-def _output(request: Request, output: Path, sql: sqlite3.Connection) -> Path:
+def check_output(output: Path, work: Path, originals: dict[str, Path]) -> Path:
+    """Read-only path checks shared by preview and the final Markdown writer."""
     folder = check_path(output, new=True)
-    work = check_path(request.work)
-    parents = {p.parent for p in inputs(request.cf, request.cfe, work).values()}
+    parents = {p.parent for p in originals.values()}
     require(
         folder != Path(folder.anchor)
         and all(
@@ -61,6 +61,20 @@ def _output(request: Request, output: Path, sql: sqlite3.Connection) -> Path:
             "PATH",
             "Результат нельзя размещать в служебном каталоге или базе.",
         )
+    if _exists(folder):
+        require(folder.is_dir(), "OUTPUT", "Результат должен быть каталогом.")
+        if any(folder.iterdir()):
+            require(
+                read_small(folder / ".releases", 128, "OUTPUT") == _MARK,
+                "OUTPUT",
+                "Выберите папку выпусков или пустой каталог.",
+            )
+    return folder
+
+
+def _output(request: Request, output: Path, sql: sqlite3.Connection) -> Path:
+    work = check_path(request.work)
+    folder = check_output(output, work, inputs(request.cf, request.cfe, work))
     # Planning estimates. Both volumes are also polled during the build.
     (text,) = sql.execute(
         "SELECT coalesce(sum(bytes),0) FROM files WHERE category='bsl'"
@@ -89,10 +103,14 @@ def _output(request: Request, output: Path, sql: sqlite3.Connection) -> Path:
 def _render(book: Book, sql: sqlite3.Connection, snapshot: Snapshot) -> None:
     guide = Guide(sql, book)
     guide.prepare()
-    layers = {name: source_pages.SourceLayer(guide, name) for name in snapshot.manifest["layers"]}
-    snapshot.inspect(layers.__getitem__)
-    for sink in layers.values():
-        sink.finish()
+    with ExitStack() as readers:
+        layers = {}
+        for name in snapshot.manifest["layers"]:
+            layers[name] = source_pages.SourceLayer(guide, name)
+            readers.callback(layers[name].close)
+        snapshot.inspect(layers.__getitem__)
+        for sink in layers.values():
+            sink.finish()
     source_pages.modules(guide)
     relations.extension(guide)
     cards.cards(guide)

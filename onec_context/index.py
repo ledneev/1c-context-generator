@@ -35,7 +35,7 @@ from .storage import (
 
 INDEX_ID = re.compile(r"i[0-9a-f]{10}")
 SCHEMA = 2
-WRITERS = {XML_SCHEMA: ("0.3.0",), SCHEMA: ("0.4.0", "0.5.0")}
+WRITERS = {XML_SCHEMA: ("0.3.0",), SCHEMA: ("0.4.0", "0.5.0", "0.6.0")}
 DB = "index.sqlite"
 SEAL = "complete.json"
 
@@ -51,6 +51,25 @@ def _members(folder: Path, sealed: bool) -> None:
         _valid(path.name in allowed and regular(path.lstat()))
         allowed.remove(path.name)
     _valid(not allowed)
+
+
+def index_candidate(ws: Workspace, name: str, paired: bool) -> bool:
+    """Cheap filter for the picker. Only open_index verifies the actual SQLite content."""
+    _valid(INDEX_ID.fullmatch(name))
+    folder = check_path(ws.root / name)
+    _members(folder, True)
+    saved = read_json(folder / SEAL)
+    return (
+        saved.get("schema") == SCHEMA
+        and saved.get("tool_version") in WRITERS[SCHEMA]
+        and saved.get("paired") is paired
+        and saved.get("run_id") == ws.root.name
+        and saved.get("index_id") == name
+        and saved.get("manifest_sha256")
+        == read_small(ws.root / "complete.sha256", 64, "MANIFEST").decode("ascii")
+        and saved.get("bytes") == (folder / DB).lstat().st_size
+        and bool(re.fullmatch("[a-f0-9]{64}", str(saved.get("sha256", ""))))
+    )
 
 
 @contextmanager
@@ -138,6 +157,11 @@ def _copy_inventory(
     sql.execute("PRAGMA cache_size=-32768")
 
 
+def index_budget(manifest: dict) -> int:
+    estimate = sum(r["bytes"] // 4 + 1024 * r["files"] for r in manifest["layers"].values())
+    return GIB + max(64 << 20, estimate)
+
+
 def build_index(
     request: Request,
     run_id: str,
@@ -150,8 +174,7 @@ def build_index(
     with open_snapshot(request, run_id, progress) as snapshot:
         ws, manifest = snapshot.workspace, snapshot.manifest
         progress.update(step="index_prepare")
-        estimate = sum(r["bytes"] // 4 + 1024 * r["files"] for r in manifest["layers"].values())
-        space(ws.root, GIB + max(64 << 20, estimate))
+        space(ws.root, index_budget(manifest))
         folder = ws.root / ("i" + secrets.token_hex(5))
         folder.mkdir(mode=0o700, exist_ok=False)
         identity = stamp(folder.lstat())[:2]

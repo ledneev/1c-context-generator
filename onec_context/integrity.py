@@ -11,7 +11,7 @@ from uuid import UUID
 from xml.parsers import expat
 
 from .errors import Problem, require
-from .progress import Progress
+from .progress import Measures, Progress
 from .storage import check_path, plain, regular, stamp
 
 XML_VERSION = "2.20"
@@ -269,7 +269,7 @@ def inspect_tree(root: Path, layer: str, progress: Progress, sink: TreeSink | No
             total += info.st_size
             xml += int(name.lower().endswith(".xml"))
             bsl += int(name.lower().endswith(".bsl"))
-            progress.update(f"{files} файлов, {total >> 20} МиБ")
+            progress.update(f"{files} файлов, {total >> 20} МиБ", measures=Measures(files, "files"))
         evidence.verify(layer)
     except UnicodeDecodeError as e:
         raise Problem("BSL_ENCODING", "Не удалось декодировать модуль BSL как UTF-8.") from e

@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .errors import Problem, require
-from .progress import Progress
+from .progress import Measures, Progress
 from .storage import check_path, plain, regular, space, stamp
 
 MAX_PAGE = 64 * 1024
@@ -157,7 +157,10 @@ class Book:
     def _tick(self, count: int) -> None:
         self.progress.check()
         if count % 16 == 0:
-            self.progress.update(f"{count} стр. · {self.size >> 20} МиБ")
+            total = self.count if self.progress.step == "markdown_publish" else None
+            self.progress.update(
+                f"{count} стр. · {self.size >> 20} МиБ", measures=Measures(count, "pages", total)
+            )
         if count % 256 == 0:
             space(self.root)
 

@@ -13,7 +13,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .errors import Problem, require
-from .progress import Progress
+from .progress import Measures, Progress
 
 GIB = 1 << 30
 CHUNK = 1 << 20
@@ -98,27 +98,29 @@ def space(path: Path, needed: int = GIB) -> int:
     return available
 
 
+def input_file(path: Path, suffix: str, work: Path) -> Path:
+    p = check_path(path)
+    info = p.lstat()
+    require(
+        p.suffix.lower() == suffix and regular(info) and info.st_size > 0,
+        "INPUT",
+        f"Нужен обычный непустой файл {suffix}.",
+    )
+    require(
+        not p.is_relative_to(work) and not work.is_relative_to(p.parent),
+        "PATH",
+        "Разделите каталоги входов и рабочих данных.",
+    )
+    with p.open("rb") as f:
+        require(f.read(1), "INPUT", f"Невозможно прочитать {suffix}.")
+    return p
+
+
 def inputs(cf: Path, cfe: Path | None, work: Path) -> dict[str, Path]:
-    result = {}
-    for key, path, suffix in (("base", cf, ".cf"), ("extension", cfe, ".cfe")):
-        if path is None:
-            continue
-        p = check_path(path)
-        info = p.lstat()
-        require(
-            p.suffix.lower() == suffix and regular(info) and info.st_size > 0,
-            "INPUT",
-            f"Нужен обычный непустой файл {suffix}.",
-        )
-        require(
-            not p.is_relative_to(work) and not work.is_relative_to(p.parent),
-            "PATH",
-            "Разделите каталоги входов и рабочих данных.",
-        )
-        with p.open("rb") as f:
-            require(f.read(1), "INPUT", f"Невозможно прочитать {suffix}.")
-        result[key] = p
-    require("base" in result, "INPUT", "Требуется CF.")
+    require(cf is not None, "INPUT", "Требуется CF.")
+    result = {"base": input_file(cf, ".cf", work)}
+    if cfe is not None:
+        result["extension"] = input_file(cfe, ".cfe", work)
     return result
 
 
@@ -139,7 +141,10 @@ def fingerprint(path: Path, progress: Progress, destination: Path | None = None)
         out = destination.open("xb") if destination else None
         try:
             while data := f.read(CHUNK):
-                progress.update(f"{total >> 20}/{before.st_size >> 20} МиБ")
+                progress.update(
+                    f"{total >> 20}/{before.st_size >> 20} МиБ",
+                    measures=Measures(total, "bytes", before.st_size),
+                )
                 digest.update(data)
                 total += len(data)
                 if out:
@@ -201,8 +206,9 @@ def save_json(path: Path, value: dict) -> bytes:
     return content
 
 
-def check_work(work: Path, *, create: bool) -> Path:
-    path = check_path(work, new=create)
+def check_work(work: Path, *, create: bool, preview: bool = False) -> Path:
+    """Preview accepts an empty or missing leaf without creating it or its marker."""
+    path = check_path(work, new=create or preview)
     require(
         path != Path(path.anchor) and not re.search("[';]", str(path)),
         "PATH",
@@ -228,6 +234,8 @@ def check_work(work: Path, *, create: bool) -> Path:
             raise Problem(
                 "PATH", "Нельзя работать внутри базы, выгрузки, выпуска или другого запуска."
             )
+    if preview and (not path.exists() or (path.is_dir() and not any(path.iterdir()))):
+        return path
     if create:
         path.mkdir(mode=0o700, exist_ok=True)
     require(path.is_dir(), "PATH", "Нужен рабочий каталог.")

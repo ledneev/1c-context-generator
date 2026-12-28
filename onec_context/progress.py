@@ -4,20 +4,48 @@ import ctypes
 import os
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from threading import Event
+from typing import Literal
 
 from .errors import Problem
 
 
+@dataclass(frozen=True)
+class Measures:
+    done: int = 0
+    unit: Literal["bytes", "files", "pages", "resources"] = "resources"
+    total: int | None = None
+    free: int | None = None
+    peak_1c: int | None = None
+
+
+@dataclass(frozen=True)
+class Pulse:
+    """Only numeric counters and internal step names cross the UI boundary."""
+
+    step: str
+    elapsed: float
+    measures: Measures | None
+
+
 class Progress:
-    def __init__(self, emit: Callable[[str], None] | None = None, interval: float = 10):
+    def __init__(
+        self,
+        emit: Callable[[str], None] | None = None,
+        interval: float = 10,
+        *,
+        observe: Callable[[Pulse], None] | None = None,
+    ):
         self._emit = emit
+        self._observe = observe
         self._stop = Event()
         self.start = time.monotonic()
         self._next = self.start
         self.interval = interval
         self.step = "start"
         self._detail = ""
+        self._measures: Measures | None = None
 
     @property
     def elapsed(self) -> float:
@@ -30,17 +58,24 @@ class Progress:
         if self._stop.is_set():
             raise Problem("CANCELLED", "Операция отменена.")
 
-    def update(self, detail: str = "", *, step: str | None = None) -> None:
+    def update(
+        self, detail: str = "", *, step: str | None = None, measures: Measures | None = None
+    ) -> None:
         self.check()
         if step is not None:
             self.step = step
         # A long SQL statement may trigger the next update between page writes.
         if step is not None or detail:
             self._detail = detail
+        if step is not None or measures is not None:
+            self._measures = measures
         now = time.monotonic()
-        if self._emit and (step is not None or now >= self._next):
+        if (self._emit or self._observe) and (step is not None or now >= self._next):
             self._next = now + self.interval
-            self._emit(f"[{self.elapsed:.1f} с] {self.step} {self._detail}".rstrip())
+            if self._emit:
+                self._emit(f"[{self.elapsed:.1f} с] {self.step} {self._detail}".rstrip())
+            if self._observe:
+                self._observe(Pulse(self.step, self.elapsed, self._measures))
 
 
 class _MemoryCounters(ctypes.Structure):
