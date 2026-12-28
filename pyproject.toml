@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "1c-context-generator"
-version = "0.5.0"
+version = "0.6.0"
 description = "Offline Markdown knowledge bases from 1C:Enterprise configurations and extensions"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,8 +12,14 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
 
+[project.optional-dependencies]
+gui = ["PySide6-Essentials==6.12.1"]
+
 [project.scripts]
 onec-context = "onec_context.cli:main"
+
+[project.gui-scripts]
+onec-context-gui = "onec_context.gui:main"
 
 [tool.setuptools]
 packages = ["onec_context"]
