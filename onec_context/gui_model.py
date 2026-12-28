@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 
+from .context_source import Library
 from .discovery import Platform
 from .errors import Problem
 from .markdown import Release
@@ -39,6 +40,11 @@ STEPS = {
     "seal_index": "Завершаем запись индекса",
     "read_index": "Проверяем сохранённый индекс",
     "recheck_index": "Повторно сверяем индекс",
+    "context_modules": "Собираем список текстовых модулей",
+    "context_graph": "Обходим связи выбранного кода",
+    "context_render": "Проверяем бюджет и собираем контекст",
+    "context_verify": "Сверяем выбранные модули",
+    "context_publish": "Сохраняем CONTEXT.md",
     "markdown_prepare": "Подготавливаем папку результата",
     "markdown_addresses": "Рассчитываем адреса страниц",
     "markdown_modules": "Создаём страницы модулей",
@@ -52,6 +58,10 @@ STEPS = {
 }
 
 _HINTS = {
+    "NO_CODE": "Нет доступного текста или границ метода. Проверьте другой метод или модуль.",
+    "GRAPH_LIMIT": "Превышен предел чтения. Выберите более узкую область.",
+    "SELECTION": "Укажите модуль и проверьте параметры. Вопрос может содержать до 2 000 знаков.",
+    "BUDGET": "Код не помещается целиком. Выберите метод, сократите вопрос или увеличьте бюджет.",
     "FIELD": "Проверьте обязательные поля формы.",
     "WINDOWS": "Для новой выгрузки нужна локальная установка 1С на Windows.",
     "COPY": "Проверка рабочей копии не пройдена. Проверьте диск и повторите выгрузку.",
@@ -70,7 +80,7 @@ _HINTS = {
     "MANIFEST": "Выгрузка не соответствует входам или повреждена. Проверьте выбор снимка.",
     "WORKSPACE": "Выберите пустую папку или рабочую папку программы.",
     "OWNER": "Изменились служебные папки. Проверьте рабочую папку.",
-    "INTEGRITY": "Проверка файлов выгрузки не пройдена. Создайте новую выгрузку.",
+    "INTEGRITY": "Данные не прошли сверку. Проверьте индекс и заново откройте выгрузку.",
     "INDEX": "Индекс изменён или несовместим. Постройте индекс заново из этой выгрузки.",
     "SQLITE": "Ошибка чтения или записи индекса. Проверьте диск и повторите индексацию.",
     "OUTPUT": "Нужна отдельная пустая папка или папка выпусков программы.",
@@ -171,6 +181,7 @@ class Event:
 class Result:
     release: Release | None = None
     issue: Issue | None = None
+    library: Library | None = None
 
 
 class Build:
@@ -203,9 +214,10 @@ class Build:
             self._events.clear()
             return events
 
-    def run(self, action: Callable[["Build"], Release]) -> Result:
+    def run(self, action: Callable[["Build"], Release | Library]) -> Result:
         try:
             self.progress.check()
-            return Result(release=action(self))
+            value = action(self)
+            return Result(library=value) if isinstance(value, Library) else Result(release=value)
         except Exception as exc:  # noqa: BLE001 - the worker must always return one safe result
             return Result(issue=safe_error(exc))

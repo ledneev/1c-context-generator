@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import index, markdown, pipeline, storage
+from .context_source import Library, open_library
 from .errors import Problem, require
 from .gui_model import Build, Form, Issue, Preview, RunChoice, safe_error, size_text
 from .manifest import verified_manifest
@@ -157,7 +158,7 @@ def preview(form: Form) -> Preview:
         return replace(result, issue=issue)
 
 
-def execute(task: Build) -> markdown.Release:
+def _prepare(task: Build) -> pipeline.Request:
     """Only explicit new-export mode is allowed to create a database."""
     form = task.form
     task.begin(form.first_phase)
@@ -186,16 +187,26 @@ def execute(task: Build) -> markdown.Release:
         task.index_id = built.name
     if form.first_phase < 2:
         task.begin(2)
+    return request
+
+
+def for_context(task: Build) -> Library:
+    return open_library(_prepare(task), task.run_id, task.index_id, task.progress)
+
+
+def execute(task: Build) -> markdown.Release:
+    request = _prepare(task)
     return markdown.build_markdown(
-        request, task.run_id, task.index_id, _path(form.output), task.progress
+        request, task.run_id, task.index_id, _path(task.form.output), task.progress
     )
 
 
 def release_file(release: markdown.Release, name: str) -> Path:
     """Only show a fixed entry in a published local release, without a file association."""
-    require(name in ("index.md", "coverage.md"), "OUTPUT", "Недопустимый файл.")
+    require(name in ("index.md", "coverage.md", "CONTEXT.md"), "OUTPUT", "Недопустимый файл.")
     root = check_path(release.root)
-    require(re.fullmatch(r"p[0-9a-f]{16}", root.name), "OUTPUT", "Нужен готовый выпуск.")
+    prefix = "c" if name == "CONTEXT.md" else "p"
+    require(re.fullmatch(prefix + r"[0-9a-f]{16}", root.name), "OUTPUT", "Нужен готовый выпуск.")
     require(
         storage.read_small(root.parent / ".releases", 128, "OUTPUT") == markdown._MARK,
         "OUTPUT",

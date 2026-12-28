@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import (
@@ -26,8 +27,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .context_source import Library
 from .discovery import Platform
 from .errors import Problem
+from .gui_context import Builder
 from .gui_form import Setup
 from .gui_model import Build, Form, Preview, Result, safe_error, size_text
 from .gui_style import GREEN, MUTED, RED, STYLE, button, glyph, icon, label, restyle
@@ -68,6 +71,7 @@ class Window(QWidget):
         self.task: Build | None = None
         self.future: Future[Result] | None = None
         self.result: Result | None = None
+        self.builder: Builder | None = None
         self.stopping = self.exit_after = self.closing = False
         self._confirming = False
         self._last_resources = 0.0
@@ -96,7 +100,7 @@ class Window(QWidget):
             from .gui_demo import EXAMPLE
 
             form = EXAMPLE
-        outer = QVBoxLayout(self)
+        outer = self.outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         top = QFrame()
@@ -125,7 +129,7 @@ class Window(QWidget):
         self.body.setContentsMargins(32, 22, 32, 24)
         self.body.setSpacing(18)
         title_row = QHBoxLayout()
-        self.title = label("Настройка сборки", "title", wrap=True)
+        self.title = label("Источники проекта", "title", wrap=True)
         title_row.addWidget(self.title, 1)
         self.fail = QCheckBox("Пример ошибки")
         self.fail.setVisible(self.demo)
@@ -150,23 +154,35 @@ class Window(QWidget):
         self.viewport_area.setWidget(body)
         outer.addWidget(self.viewport_area, 1)
 
-        bottom = QFrame()
+        bottom = self.bottom = QFrame()
         bottom.setObjectName("bottom")
-        footer = QHBoxLayout(bottom)
+        footer = self.footer = QBoxLayout(QBoxLayout.Direction.LeftToRight, bottom)
         footer.setContentsMargins(32, 16, 32, 16)
         footer.setSpacing(12)
         self.badge = label()
         self.badge.setFixedSize(20, 20)
-        footer.addWidget(self.badge)
+        message = QHBoxLayout()
+        message.addWidget(self.badge)
         self.status = label("", "status", wrap=True)
-        footer.addWidget(self.status, 1)
+        message.addWidget(self.status, 1)
+        footer.addLayout(message, 1)
+        buttons = QHBoxLayout()
         self.back = button("Новая сборка", symbol="back")
         self.back.clicked.connect(self.configure)
         self.back.hide()
-        footer.addWidget(self.back)
-        self.action = button("Собрать Markdown", "primary", "arrow")
+        buttons.addWidget(self.back)
+        self.action = button("Вся база", symbol="list")
+        self.action.setToolTip("Собрать все страницы базы знаний Markdown")
         self.action.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        footer.addWidget(self.action)
+        buttons.addWidget(self.action)
+        self.context_button = button("Контекст для ИИ", "primary", "arrow")
+        self.context_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.context_button.setToolTip(
+            "Открыть выбор модулей и методов без сборки всей базы Markdown"
+        )
+        self.context_button.clicked.connect(lambda: self.primary(context_mode=True))
+        buttons.addWidget(self.context_button)
+        footer.addLayout(buttons)
         outer.addWidget(bottom)
         self.setup.changed.connect(self._edit)
         self.action.clicked.connect(self.primary)
@@ -177,6 +193,11 @@ class Window(QWidget):
         super().resizeEvent(event)
         if hasattr(self, "columns"):
             width = event.size().width()
+            self.footer.setDirection(
+                QBoxLayout.Direction.TopToBottom
+                if width < 720
+                else QBoxLayout.Direction.LeftToRight
+            )
             needed = self.setup.new.sizeHint().width() + self.setup.saved.sizeHint().width()
             narrow = width < max(875, needed + 186 + self.route.minimumSizeHint().width())
             self.setup.adapt(width - 48 if narrow else 2 * (width - 100) // 3)
@@ -207,9 +228,15 @@ class Window(QWidget):
         self.route.update_route(self.setup.form())
         self.route.capacity(Preview())
         self.action.setEnabled(False)
+        self.context_button.setEnabled(False)
         self._status("Проверяем параметры…", "clock")
 
     def _poll(self) -> None:
+        if self.builder is not None:
+            self.builder.poll()
+            if self.exit_after and not self.builder.future:
+                self.close()
+            return
         if self.future is not None:
             self._monitor()
             return
@@ -242,8 +269,11 @@ class Window(QWidget):
     def _apply(self, preview: Preview) -> None:
         self.preview = preview
         self.setup.apply(self.checking, preview)
+        if self.preview is None:
+            return
         self.route.capacity(preview)
         self.action.setEnabled(True)
+        self.context_button.setEnabled(True)
         if preview.issue:
             issue = preview.issue
             self._status(issue.text, "warning" if issue.code != "FIELD" else "file")
@@ -252,8 +282,8 @@ class Window(QWidget):
         else:
             self._status("Обработка на этом компьютере. Результат может содержать исходный код.")
 
-    def primary(self) -> None:
-        if self.closing or self._confirming:
+    def primary(self, *, context_mode: bool = False) -> None:
+        if self.closing or self._confirming or self.builder is not None:
             return
         if self.future is not None:
             self.cancel(False)
@@ -273,11 +303,21 @@ class Window(QWidget):
                 self._status(issue.text, "warning")
                 self._announce(issue.text)
                 return
-            self._start()
+            self._start(context_mode)
 
-    def _start(self) -> None:
+    def _start(self, context_mode: bool) -> None:
         form = self.checking
-        execute = self.services.execute
+        execute: Callable[[Build], Release | Library] = self.services.execute
+        self.context_button.hide()
+        self.route.context = context_mode
+        if context_mode:
+            from .workflow import for_context
+
+            execute = for_context
+            if self.demo:
+                from .gui_sample import sample
+
+                execute = sample
         if self.demo and self.fail.isChecked():
             from functools import partial
 
@@ -289,10 +329,10 @@ class Window(QWidget):
         self.fail.hide()
         self.running.reset()
         self.running.show()
-        self.title.setText("Выполнение сборки")
+        self.title.setText("Подготовка контекста" if context_mode else "Выполнение сборки")
         self.route.update_route(form, form.first_phase)
         self.action.setText("Отменить…")
-        self.action.setIcon(icon("stop", "white"))
+        self.action.setIcon(icon("stop", RED))
         self._status("Окно можно свернуть. Не выключайте компьютер до завершения.", "clock")
         self.viewport_area.verticalScrollBar().setValue(0)
         self.running.more.setFocus()
@@ -331,6 +371,17 @@ class Window(QWidget):
 
     def _finish(self, task: Build, result: Result, elapsed: float) -> None:
         self.running.hide()
+        if result.library:
+            self.viewport_area.hide()
+            self.bottom.hide()
+            self.builder = Builder(
+                result.library, Path(task.form.output), self.pool, self.services.reveal, self.demo
+            )
+            self.outer.addWidget(self.builder, 1)
+            self.builder.leave.connect(self.configure)
+            self.builder.module.setFocus()
+            self._announce("Конструктор контекста открыт")
+            return
         self.finished.show()
         self.route.update_route(task.form, task.phase, result)
         title = self.finished.show_result(task, result, elapsed, self.demo)
@@ -342,14 +393,14 @@ class Window(QWidget):
                 "Откроется папка выпуска с выделенным файлом. Храните её локально.", "check"
             )
             self.action.setText("Показать index.md")
-            self.action.setIcon(icon("folder", "white"))
+            self.action.setIcon(icon("folder"))
         else:
             if result.release:
                 self._status("Демонстрация не меняет файлы на компьютере.", "check")
             else:
                 self._status("Предыдущие выпуски сохранены.", "warning")
             self.action.setText("К настройке")
-            self.action.setIcon(icon("back", "white"))
+            self.action.setIcon(icon("back"))
         self.viewport_area.verticalScrollBar().setValue(0)
         self.action.setFocus()
         self._announce(title + ". " + self.finished.details.text())
@@ -364,6 +415,19 @@ class Window(QWidget):
     def configure(self) -> None:
         if self.future is not None:
             return
+        if self.builder:
+            if self.builder.future:
+                return
+            self.builder.hide()
+            self.outer.removeWidget(self.builder)
+            self.builder.deleteLater()
+            self.builder = None
+            if self.task and self.task.index_id and not self.demo:
+                self.setup.resume(self.task.run_id, self.task.index_id)
+            self.viewport_area.show()
+            self.bottom.show()
+        self.route.context = False
+        self.context_button.show()
         self.result = self.task = None
         self.stopping = self.exit_after = False
         self.finished.hide()
@@ -371,9 +435,9 @@ class Window(QWidget):
         self.setup.show()
         self.fail.setVisible(self.demo)
         self.fail.setChecked(False)
-        self.title.setText("Настройка сборки")
-        self.action.setText("Собрать Markdown")
-        self.action.setIcon(icon("arrow", "white"))
+        self.title.setText("Источники проекта")
+        self.action.setText("Вся база")
+        self.action.setIcon(icon("list"))
         self.viewport_area.verticalScrollBar().setValue(0)
         self._edit()
 
@@ -387,7 +451,7 @@ class Window(QWidget):
         box = QMessageBox(self)
         box.setWindowTitle("Справка")
         box.setTextFormat(Qt.TextFormat.PlainText)
-        box.setText("Как собрать базу знаний")
+        box.setText("Контекст для ИИ или вся база")
         box.setInformativeText(
             "Новая выгрузка. Выберите CF и при необходимости один CFE. Используйте доверенную "
             "установку 1С. Конфигуратор работает только с копиями в отдельной временной базе.\n\n"
@@ -396,7 +460,12 @@ class Window(QWidget):
             "исходников. Можно вписать новые имена в существующей папке. Не используйте "
             "облачные или сетевые папки.\n\n"
             "Сохранённая выгрузка. Выберите рабочую папку программы, выгрузку и прежние файлы "
-            "для сверки. Готовый индекс позволяет сразу перейти к сборке Markdown.\n\n"
+            "для сверки. Готовый индекс позволяет сразу перейти к выбору кода.\n\n"
+            "Контекст для ИИ. Выберите модуль или метод, задайте глубину и бюджет. "
+            "На глубине 0 остаются выбранный код и включённые изменения расширения. "
+            "Проверьте граф, текст и пропуски. Сохраните один CONTEXT.md. "
+            "Число токенов приблизительно. Программа не отправляет файл в чат.\n\n"
+            "Вся база. Этот вариант создаёт страницы для всех объектов и требует больше времени и места. "
             "Чтение. Начните с index.md в папке выпуска. Сохраняйте все вложенные папки. "
             "Не передавайте исходный код и рабочие данные третьим лицам."
         )
@@ -440,6 +509,20 @@ class Window(QWidget):
             self._confirming = False
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.builder and self.builder.future:
+            event.ignore()
+            if self._confirming:
+                return
+            self._confirming = True
+            try:
+                if self._confirm(True):
+                    self.exit_after = True
+                    self.builder.cancel()
+                    if self.builder.future is None:
+                        QTimer.singleShot(0, self.close)
+            finally:
+                self._confirming = False
+            return
         if self.future is not None:
             event.ignore()
             self.cancel(True)
@@ -450,7 +533,9 @@ class Window(QWidget):
         event.accept()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Escape and self.future is not None:
+        if event.key() == Qt.Key.Key_Escape and self.builder is not None:
+            self.builder.cancel()
+        elif event.key() == Qt.Key.Key_Escape and self.future is not None:
             self.cancel(False)
         elif event.key() == Qt.Key.Key_F1:
             self._help()
@@ -459,6 +544,6 @@ class Window(QWidget):
             if isinstance(widget, QPushButton):
                 widget.click()
             elif self.future is None and self.result is None and self.action.isEnabled():
-                self.primary()
+                self.primary(context_mode=True)
         else:
             super().keyPressEvent(event)

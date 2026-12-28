@@ -194,4 +194,18 @@ QProgressBar {background: #e9edf6; border: none; border-radius: 4px; max-height:
 QProgressBar::chunk {background: #3156d3; border-radius: 4px;}
 QPlainTextEdit {border: 1px solid #dfe5ee; border-radius: 8px; background: #f7f9fc;
                  padding: 8px; color: #36455e; font-size: 13px;}
+QPlainTextEdit#code {font-family: "Consolas"; background: #fafbfd; border-radius: 5px;}
+QComboBox QLineEdit {border: none; background: transparent; padding: 0; min-height: 22px;}
+QSpinBox {border: 1px solid #c5cedd; border-radius: 7px; padding: 0 8px; min-height: 34px;
+          background: #fff; color: #17243b;}
+QSpinBox:focus, QPlainTextEdit:focus {border: 1px solid #3156d3;}
+QCheckBox {spacing: 8px; font-size: 13px; padding: 1px;}
+QCheckBox:disabled {color: #758298;}
+QTabWidget::pane {border: none; background: white; margin-top: 6px;}
+QTabBar::tab {color: #53647b; padding: 8px 11px; border-bottom: 2px solid #e6ebf4;
+              font-size: 13px; font-weight: 600;}
+QTabBar::tab:selected {color: #284ab9; border-bottom: 2px solid #3156d3;}
+QTabBar::tab:hover {background: #f3f6ff;}
+QGraphicsView {border: 1px solid #e2e8f2; border-radius: 8px; background: #f6f8fc;}
+QPushButton#zoom {min-height: 26px; min-width: 13px; padding: 0 8px; border-radius: 6px;}
 """

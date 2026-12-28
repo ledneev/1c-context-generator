@@ -129,6 +129,7 @@ class Setup(QFrame):
         self.fields["platform"] = Field("platform", self.platform, self._picker("platform"))
         self.fields["run"] = Field("run", self.run, None)
         self.fields["index"] = Field("index", self.index, None)
+        self._suggest_index = False
         self.both = button("Задать обе папки…", "link")
         self.both.setToolTip("Выбрать, где разместить .work и output")
         self.both.clicked.connect(self._location)
@@ -268,6 +269,7 @@ class Setup(QFrame):
         self.changed.emit()
 
     def _run_change(self) -> None:
+        self._suggest_index = True
         with QSignalBlocker(self.index):
             self.index.clear()
         self._hint_cfe()
@@ -305,6 +307,10 @@ class Setup(QFrame):
                 self.index.setCurrentIndex(self.index.findData(form.index))
                 self.index.setEnabled(bool(preview.indexes or form.index))
                 self._hint_cfe()
+            if self._suggest_index and form.run:
+                self._suggest_index = False
+                if not form.index and preview.indexes:
+                    self.index.setCurrentIndex(1)
         elif preview.platform:
             item = preview.platform
             known = item.description() == {
@@ -331,6 +337,7 @@ class Setup(QFrame):
                 field.edit.setAccessibleDescription("")
 
     def resume(self, run_id: str, index_id: str) -> None:
+        self._suggest_index = False
         self.saved.setChecked(True)
         with QSignalBlocker(self.run), QSignalBlocker(self.index):
             self.run.clear()

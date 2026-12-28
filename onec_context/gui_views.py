@@ -23,6 +23,7 @@ class Route(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
+        self.context = False
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(16)
@@ -72,8 +73,15 @@ class Route(QWidget):
         descriptions = (
             "Во временной базе 1С" if not first else "Готовая выгрузка",
             "Метаданные и модули BSL" if first < 2 else "Сохранённый индекс",
-            "Создание и проверка страниц",
+            (
+                "Выбор кода и глубины связей"
+                if self.context
+                else "Контекст для ИИ или все страницы"
+                if phase < 0
+                else "Создание и проверка страниц"
+            ),
         )
+        self.rows[2][1].setText("Конструктор контекста" if self.context else PHASES[2])
         for i, (number, name, detail) in enumerate(self.rows):
             text, state = descriptions[i], "plan"
             if i < first:

@@ -24,7 +24,7 @@ if _HAS_QT:
 
 
 @unittest.skipUnless(_HAS_QT, "Install the optional GUI extra to exercise Qt")
-class WindowTests(MarkdownCase):
+class GuiCase(MarkdownCase):
     @classmethod
     def setUpClass(cls) -> None:
         super().setUpClass()
@@ -80,6 +80,8 @@ class WindowTests(MarkdownCase):
         self.ready()
         self.assertIsNone(self.window.preview.issue)
 
+
+class WindowTests(GuiCase):
     def test_synthetic_build_via_keyboard_and_result_actions(self) -> None:
         self.start()
         self.assertEqual(self.form.form().platform, str(self.platform.exe))

@@ -7,7 +7,7 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="onec-context-gui", description="Сборка локальной базы знаний Markdown."
+        prog="onec-context-gui", description="Контекст для ИИ и локальная база знаний Markdown."
     )
     parser.add_argument("--demo", action="store_true", help="показать пример без файлов и 1С")
     options = parser.parse_args(argv)
