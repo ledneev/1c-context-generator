@@ -86,6 +86,11 @@ def _output(request: Request, output: Path, sql: sqlite3.Connection) -> Path:
     space(work, GIB + scratch)
     same = work.stat().st_dev == folder.parent.stat().st_dev
     space(folder.parent, GIB + estimate + (scratch if same else 0))
+    return prepare_output(folder)
+
+
+def prepare_output(folder: Path) -> Path:
+    """Mark a checked destination shared by independent releases and context packets."""
     folder.mkdir(mode=0o700, exist_ok=True)
     check_path(folder)
     marker = folder / ".releases"

@@ -7,7 +7,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, navigation, reports
+from . import __version__, context, navigation, reports
+from .context_pack import Selection
+from .context_source import open_library
 from .discovery import discover
 from .errors import Problem
 from .index import DB, build_index, open_index
@@ -50,13 +52,14 @@ def parser() -> argparse.ArgumentParser:
         ("reuse", "перепроверить снимок без запуска 1С"),
         ("index", "проверить снимок и собрать новый локальный индекс SQLite"),
         ("markdown", "собрать и проверить новый приватный выпуск Markdown"),
+        ("context", "собрать один CONTEXT.md по модулю или методу"),
     ):
         sub = group.add_parser(action, help=description, allow_abbrev=False)
         sub.add_argument(
             "--cf", action=_SingleInput, required=True, type=Path, help="входной файл CF"
         )
         sub.add_argument("--cfe", action=_SingleInput, type=Path, help="дополнительный файл CFE")
-        if action == "markdown":
+        if action in ("markdown", "context"):
             sub.add_argument(
                 "--index-id", action=_SingleInput, required=True, help="ID готового индекса схемы 2"
             )
@@ -66,6 +69,17 @@ def parser() -> argparse.ArgumentParser:
                 type=Path,
                 help="отдельный каталог для выпусков (по умолчанию output)",
             )
+            if action == "context":
+                sub.add_argument("--module-id", required=True, action=_SingleInput, type=int)
+                sub.add_argument("--method-id", action=_SingleInput, type=int)
+                sub.add_argument("--depth", type=int, default=2, help="0–10, -1 до пределов обхода")
+                sub.add_argument("--tokens", type=int, default=16000, help="оценка, 1000–128000")
+                sub.add_argument("--no-calls", action="store_true")
+                sub.add_argument("--no-metadata", action="store_true")
+                sub.add_argument("--no-changes", action="store_true")
+                sub.add_argument(
+                    "--question-stdin", action="store_true", help="вопрос из stdin (UTF-8)"
+                )
         elif action != "index":
             sub.add_argument("--platform", type=Path, help="полный путь к 1cv8t.exe или 1cv8.exe")
         else:
@@ -194,6 +208,33 @@ def main(argv: list[str] | None = None) -> int:
         extra = ""
         if args.action == "export":
             root = export(request, progress)
+        elif args.action == "context":
+            question = ""
+            if args.question_stdin:
+                try:
+                    question = sys.stdin.buffer.read(8193).decode("utf-8-sig")
+                except UnicodeError as exc:
+                    raise Problem("SELECTION", "Нужен вопрос в UTF-8.") from exc
+            options = Selection(
+                args.module_id,
+                args.method_id,
+                None if args.depth == -1 else args.depth,
+                args.tokens,
+                question,
+                not args.no_calls,
+                not args.no_metadata,
+                not args.no_changes,
+            )
+            options.validate()
+            library = open_library(request, args.run_id, args.index_id, progress)
+            draft = context.preview(library, options, progress)
+            book = context.publish(draft, args.output or Path("output"), progress)
+            root = library.root
+            extra = (
+                f" index_id={args.index_id} release_id={book.root.name} file={context.FILE}"
+                f" blocks={len(draft.packet.blocks)} estimated_tokens={draft.packet.tokens}"
+                f" omitted={draft.packet.omitted_count} markdown_bytes={book.size}"
+            )
         elif args.action == "markdown":
             book = build_markdown(
                 request, args.run_id, args.index_id, args.output or Path("output"), progress
