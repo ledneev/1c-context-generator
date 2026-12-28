@@ -28,6 +28,14 @@ MANAGERS = {
     for key in names
 }
 _TOKEN = re.compile(r"[^\W\d]\w*|\d+|[^\s]")
+_METHOD = re.compile(
+    r"\s*(?:(?:асинх|async)\s+)?(?:процедура|функция|procedure|function)\b", re.IGNORECASE
+)
+_ASSIGN = re.compile(
+    r"(?:^|;)\s*(?:(?:для(?:\s+каждого)?|for(?:\s+each)?)\s+)?([^\W\d]\w*)(?:\s*=|\s+(?:из|in)\b)",
+    re.IGNORECASE,
+)
+_VAR = re.compile(r"\s*(?:перем|var)\s+([^;]+)", re.IGNORECASE)
 _SKIP_NEXT = {"процедура", "функция", "procedure", "function", "новый", "new"}
 _SKIP = {
     "если",
@@ -74,6 +82,7 @@ def scan(text: str, first: int) -> References:
     quoted = dotted = indirect = skip = False
     previous = ""
     names: list[str] = []
+    shadowed: set[str] = set()
     start = first
 
     def add(kind: str) -> None:
@@ -82,6 +91,13 @@ def scan(text: str, first: int) -> References:
 
     for number, line in enumerate(text.split("\n"), first):
         _, mask, quoted = _lex(line, quoted)
+        if _METHOD.match(mask):
+            shadowed.clear()
+        if declarations := _VAR.match(mask):
+            shadowed.update(
+                item.split()[0].casefold() for item in declarations[1].split(",") if item.strip()
+            )
+        shadowed.update(m[1].casefold() for m in _ASSIGN.finditer(mask))
         if mask.lstrip().startswith(("#", "&", "~")):
             names.clear()
             previous = ""
@@ -108,6 +124,7 @@ def scan(text: str, first: int) -> References:
                     and not indirect
                     and len(names) == 2
                     and names[0].casefold() in MANAGERS
+                    and names[0].casefold() not in shadowed
                 ):
                     add("object")
                 dotted = False
@@ -115,7 +132,11 @@ def scan(text: str, first: int) -> References:
                 if token == "(" and names and not dotted and not skip:
                     key = names[0].casefold()
                     if len(names) > 1 or key not in _SKIP:
-                        dynamic = indirect or (len(names) == 1 and key in _DYNAMIC)
+                        dynamic = (
+                            indirect
+                            or (len(names) == 1 and key in _DYNAMIC)
+                            or (len(names) > 1 and key in shadowed)
+                        )
                         add("dynamic" if dynamic else "call")
                 names.clear()
                 skip = dotted = indirect = False

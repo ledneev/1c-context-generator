@@ -28,8 +28,8 @@ class Selection:
 
     def validate(self) -> None:
         require(
-            self.module > 0
-            and (self.method is None or self.method > 0)
+            0 < self.module < 2**63
+            and (self.method is None or 0 < self.method < 2**63)
             and (self.depth is None or 0 <= self.depth <= 10)
             and 1000 <= self.tokens <= MAX_TOKENS
             and len(self.question) <= MAX_TASK,
@@ -79,7 +79,8 @@ def _literal(value: str) -> str:
 
 
 def _fence(text: str, syntax: str) -> str:
-    longest = max((len(m[0]) for m in re.finditer(r"(?m)^[ \t]*`{3,}", text)), default=0)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    longest = max((len(m[1]) for m in re.finditer(r"(?m)^[ \t]*(`{3,})", text)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}{syntax}\n{text}\n{fence}\n"
 
@@ -138,6 +139,7 @@ def compose(graph: Graph, options: Selection, progress: Progress) -> Packet:
     numbers: dict[Key, int] = {}
     seen: set[Key] = set()
     links: list[tuple[int, Key, str]] = []
+    beyond: list[tuple[int, Key, str]] = []
     queue = [(0, 0, 0, 0, Link("выбор", "", 0, root))]
     serial = 0
 
@@ -200,21 +202,27 @@ def compose(graph: Graph, options: Selection, progress: Progress) -> Packet:
                 exclude(block.number, _via(link), link.issue)
                 continue
             distance = depth + int(link.kind != "изменение")
-            if link.target != key:
+            if link.target != key and not (
+                link.kind == "изменение" and numbers.get(link.target) == parent
+            ):
                 links.append((block.number, link.target, _via(link)))
             if link.target in best and best[link.target] <= distance:
                 continue
             if options.depth is not None and distance > options.depth:
-                exclude(block.number, _via(link), "глубина")
+                beyond.append((block.number, link.target, _via(link)))
                 continue
             best[link.target] = distance
             priority = 0 if link.kind == "изменение" else 2 if link.target[0] == "object" else 1
             heapq.heappush(queue, (distance, priority, serial, block.number, link))
 
     progress.update(step="context_render")
+    for parent, target, via_text in beyond:
+        if target not in best:
+            exclude(parent, via_text, "глубина")
     for parent, target, via_text in links:
         if target in numbers:
             edges.append((parent, numbers[target], via_text))
+    omitted.sort(key=lambda s: (" · глубина" in s, " · бюджет" not in s, " · изменение " not in s))
     count = sum(reasons.values())
     footer = f"\n## Границы выборки\n\nБлоков {len(blocks)} · пропущено или не разрешено связей {count}.\n"
     if reasons:

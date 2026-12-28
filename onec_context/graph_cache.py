@@ -12,7 +12,7 @@ from . import calls
 from .errors import Problem, require
 from .storage import Workspace, check_path, read_small, regular, space, stamp
 
-_REVISION = b"calls-v1\0"
+_REVISION = b"calls-v2\0"
 _LIMIT = 1024 * 1024
 _PATH = re.compile(r"\w{1,256}(?:\.\w{1,256}){0,2}")
 
@@ -75,6 +75,13 @@ class Cache:
                     or type(line) is not int
                     or not first <= line <= last
                     or kind not in ("call", "object", "dynamic")
+                    or (
+                        kind == "object"
+                        and (
+                            name.count(".") != 1
+                            or name.partition(".")[0].casefold() not in calls.MANAGERS
+                        )
+                    )
                 ):
                     return None
                 items.append(calls.Reference(name, line, kind))

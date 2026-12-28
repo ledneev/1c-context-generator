@@ -2,7 +2,6 @@
 
 import codecs
 import hashlib
-import io
 import re
 import sqlite3
 from collections import OrderedDict
@@ -194,81 +193,137 @@ class CheckedFile:
         require(measured["sha256"] == self.digest, "INTEGRITY", "Модуль изменился.")
 
 
+_CHUNK = 256 << 10
+
+
+@dataclass(frozen=True, slots=True)
+class _Chunk:
+    """Line numbers refer to the normalised stream. Offsets refer to original bytes."""
+
+    offset: int
+    first: int
+    last: int
+    skip: int
+    digest: bytes
+
+
+def _after(data: bytes, lines: int) -> int:
+    offset = 0
+    for _ in range(lines):
+        offset = data.index(b"\n", offset) + 1
+    return offset
+
+
+def _normalise(data: bytes, skip: int) -> bytes:
+    return data[skip:].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
 class Bodies:
-    """Only reachable files are opened. Keep a small LRU of verified, decoded lines."""
+    """Verify once per traversal, retain offsets and up to 8 MiB of reached chunks."""
 
     def __init__(self, root: Path, progress: Progress):
         self.root = root
         self.progress = progress
         self.checked: dict[CheckedFile, tuple[int, ...]] = {}
-        self.recent: OrderedDict[CheckedFile, list[str]] = OrderedDict()
+        self.chunks: dict[CheckedFile, list[_Chunk]] = {}
+        self.recent: OrderedDict[tuple[CheckedFile, int], bytes] = OrderedDict()
         self.bytes_read = 0
+
+    def _count(self, n: int) -> None:
+        self.bytes_read += n
+        if self.bytes_read > MAX_READ:
+            raise Problem("GRAPH_LIMIT", "Достигнут предел чтения.")
+
+    def _first(self, file: CheckedFile, path: Path) -> Iterator[tuple[_Chunk, bytes]]:
+        if len(self.checked) >= MAX_FILES or self.bytes_read + file.size > MAX_READ:
+            raise Problem("GRAPH_LIMIT", "Достигнут предел чтения.")
+        digest = hashlib.sha256()
+        chunks = []
+        first, offset, cr = 1, 0, False
+        with path.open("rb") as stream:
+            while raw := stream.read(_CHUNK):
+                self.progress.check()
+                self._count(len(raw))
+                digest.update(raw)
+                skip = int(cr and raw.startswith(b"\n"))
+                if not offset and raw.startswith(codecs.BOM_UTF8):
+                    skip = 3
+                data = _normalise(raw, skip)
+                following = first + data.count(b"\n")
+                # A line break belongs to the line that ends here.
+                last = following - int(data.endswith(b"\n") or not data)
+                chunk = _Chunk(offset, first, last, skip, hashlib.sha256(raw).digest())
+                chunks.append(chunk)
+                yield chunk, data
+                cr = raw.endswith(b"\r")
+                first = following
+                offset += len(raw)
+        require(
+            offset == file.size and digest.hexdigest() == file.digest,
+            "INTEGRITY",
+            "Контрольная сумма модуля не совпала.",
+        )
+        self.chunks[file] = chunks
+
+    def _again(
+        self, file: CheckedFile, path: Path, start: int, end: int
+    ) -> Iterator[tuple[_Chunk, bytes]]:
+        for chunk in self.chunks[file]:
+            if chunk.first > end:
+                return
+            if chunk.last < start:
+                continue
+            self.progress.check()
+            data = self.recent.get((file, chunk.offset))
+            if data is None:
+                with path.open("rb") as stream:
+                    stream.seek(chunk.offset)
+                    raw = stream.read(_CHUNK)
+                self._count(len(raw))
+                require(
+                    hashlib.sha256(raw).digest() == chunk.digest,
+                    "INTEGRITY",
+                    "Участок модуля изменился.",
+                )
+                data = _normalise(raw, chunk.skip)
+            yield chunk, data
 
     def read(self, file: CheckedFile, start: int, end: int) -> str | None:
         self.progress.check()
         require(1 <= start <= end, "INTEGRITY", "Повреждены границы объявления.")
         path = file.path(self.root)
         before = stamp(path.lstat())
-        if file in self.recent:
+        if file in self.checked:
             require(before == self.checked[file], "INTEGRITY", "Модуль изменился.")
-            self.recent.move_to_end(file)
-            lines = self.recent[file]
-            require(end <= len(lines), "INTEGRITY", "Границы модуля изменились.")
-            return "\n".join(lines[start - 1 : end])
-        if (
-            len(self.checked) >= MAX_FILES and file not in self.checked
-        ) or self.bytes_read + file.size > MAX_READ:
-            raise Problem("GRAPH_LIMIT", "Достигнут предел чтения.")
-        self.bytes_read += file.size
-        digest = hashlib.sha256()
-        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8-sig")(), True)
-        # Keep small files for repeated in-module calls. For large ones retain only the range.
-        small = file.size <= 1024 * 1024
-        pieces: list[str] = []
-        number, length = 1, 0
-        try:
-            with path.open("rb") as stream:
-                while True:
-                    self.progress.check()
-                    raw = stream.read(64 * 1024)
-                    digest.update(raw)
-                    chunk = decoder.decode(raw, final=not raw)
-                    if small:
-                        pieces.append(chunk)
-                    elif number <= end and length <= MAX_SOURCE:
-                        for part in _lines(chunk):
-                            if start <= number <= end:
-                                length += len(part)
-                                if length <= MAX_SOURCE:
-                                    pieces.append(part)
-                            number += int(part.endswith("\n"))
-                    if not raw:
-                        break
-        except UnicodeError as exc:
-            raise Problem("INTEGRITY", "Нарушена кодировка модуля.") from exc
+            source = self._again(file, path, start, end)
+        else:
+            source = self._first(file, path)
+        pieces = bytearray()
+        covered = False
+        for chunk, data in source:
+            if chunk.first > end or chunk.last < start:
+                continue
+            if chunk.last >= end:
+                covered = True
+            if len(pieces) > MAX_SOURCE:
+                continue
+            cache_key = file, chunk.offset
+            self.recent[cache_key] = data
+            self.recent.move_to_end(cache_key)
+            if len(self.recent) > 32:
+                self.recent.popitem(last=False)
+            left = _after(data, max(0, start - chunk.first))
+            right = _after(data, end - chunk.first + 1) if end < chunk.last else len(data)
+            pieces.extend(data[left:right])
         require(
-            before == stamp(file.path(self.root).lstat()) and digest.hexdigest() == file.digest,
+            covered and before == stamp(file.path(self.root).lstat()),
             "INTEGRITY",
-            "Контрольная сумма модуля не совпала.",
+            "Нет ожидаемых строк или модуль изменился.",
         )
         self.checked[file] = before
-        if not small:
-            require(length > MAX_SOURCE or number >= end, "INTEGRITY", "Нет ожидаемых строк.")
-            return None if length > MAX_SOURCE else "".join(pieces).removesuffix("\n")
-        lines = "".join(pieces).split("\n")
-        if len(lines) <= 50000:
-            self.recent[file] = lines
-            while len(self.recent) > 8:
-                self.recent.popitem(last=False)
-        require(end <= len(lines), "INTEGRITY", "Нет ожидаемых строк.")
-        return "\n".join(lines[start - 1 : end])
-
-
-def _lines(chunk: str) -> Iterator[str]:
-    """The declaration scanner treats only CR, LF and CRLF as line ends."""
-    start = 0
-    while (pos := chunk.find("\n", start)) != -1:
-        yield chunk[start : pos + 1]
-        start = pos + 1
-    if start < len(chunk):
-        yield chunk[start:]
+        if len(pieces) > MAX_SOURCE:
+            return None
+        try:
+            return pieces.decode("utf-8").removesuffix("\n")
+        except UnicodeError as exc:
+            raise Problem("INTEGRITY", "Нарушена кодировка модуля.") from exc

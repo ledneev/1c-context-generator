@@ -6,6 +6,25 @@ from onec_context.calls import scan
 
 
 class CallsTests(unittest.TestCase):
+    def test_variables_shadow_common_modules(self) -> None:
+        refs = scan(
+            """Процедура Тест()
+Перем Сервис;
+Сервис.Расчет();
+Касса = ПолучитьКассу();
+Касса.Проверить();
+Для Каждого Скидка Из Строки Цикл
+    Скидка.Изменить();
+КонецЦикла;
+КонецПроцедуры""",
+            1,
+        )
+        self.assertEqual(
+            [r.path for r in refs.items if r.kind == "dynamic"],
+            ["Сервис.Расчет", "Касса.Проверить", "Скидка.Изменить"],
+        )
+        self.assertEqual([r.path for r in refs.items if r.kind == "call"], ["ПолучитьКассу"])
+
     def test_mask_strings_comments_directives_and_declarations(self) -> None:
         text = """&После("НеВызов")
 Процедура Начало(Знач Имя = "Текст()")

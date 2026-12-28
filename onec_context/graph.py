@@ -140,16 +140,19 @@ class Graph:
         require(row, "INDEX", "Нет объекта индекса.")
         children = self.sql.execute(
             """
-            SELECT c.kind,c.name,c.line, (SELECT group_concat(x.target, ', ') FROM (
+            SELECT c.kind,c.name,c.line,cf.path, (SELECT group_concat(x.target, ', ') FROM (
               SELECT target FROM links WHERE object_id=c.id AND relation='type' ORDER BY id LIMIT 4
             ) x) AS types
-            FROM objects c WHERE owner_id=? ORDER BY c.id LIMIT 41
+            FROM objects c JOIN files cf ON cf.id=c.file_id WHERE c.owner_id=? ORDER BY c.id LIMIT 41
         """,
             (oid,),
         ).fetchall()
         details = [
-            f"{kind}.{name} · строка {line}" + (f" · {types[:240]}" if types else "")
-            for kind, name, line, types in children[:40]
+            f"{kind}.{name}"
+            + (f" · {path}" if path != row["path"] else "")
+            + f" · строка {line}"
+            + (f" · {types[:240]}" if types else "")
+            for kind, name, line, path, types in children[:40]
         ]
         note = "первые 40 дочерних элементов" if len(children) > 40 else ""
         return Node(
@@ -295,6 +298,19 @@ class Graph:
         refs = self.cache.references(node.code, node.first)
         for ref in refs.items:
             enabled = metadata if ref.kind == "object" else calls
+            if enabled and node.key[0] == "module" and "." in ref.path:
+                scope = self.sql.execute(
+                    """
+                    SELECT end_line,params FROM methods WHERE file_id=? AND line<=?
+                    ORDER BY line DESC LIMIT 1
+                """,
+                    (node.file_id, ref.line),
+                ).fetchone()
+                params = (
+                    {p["name"].casefold() for p in json.loads(scope[1])}
+                    if scope and scope[0] and ref.line <= scope[0]
+                    else set()
+                )
             if enabled:
                 yield self._resolve(node, ref, params)
         if refs.truncated:
@@ -305,9 +321,9 @@ class Graph:
             """
             SELECT DISTINCT l.target,l.line FROM objects o
             JOIN links l ON l.object_id=o.id AND l.relation='type'
-            WHERE o.owner_id=? ORDER BY l.line,l.target LIMIT 81
+            WHERE o.owner_id=? AND o.file_id=? ORDER BY l.line,l.target LIMIT 81
         """,
-            (node.owner,),
+            (node.owner, node.file_id),
         )
         for n, (target, line) in enumerate(rows):
             if n == 80:

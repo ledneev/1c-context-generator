@@ -2,6 +2,8 @@
 
 import hashlib
 import io
+import os
+import random
 import sqlite3
 from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -67,6 +69,22 @@ class GraphCase(MarkdownCase):
 
 
 class Traversal(GraphCase):
+    def test_receiver_parameter_is_not_resolved_as_common_module(self) -> None:
+        self.make(
+            f"Процедура Старт({OBJECT})\n    {OBJECT}.Расчет();\nКонецПроцедуры", paired=False
+        )
+        for mid in (None, self.method):
+            result = self.draft(method=mid)
+            self.assertEqual(len(result.files), 1)
+            self.assertIn("динамический", result.packet.text)
+            self.assertNotIn("Процедура Расчет", result.packet.text)
+
+    def test_cr_and_code_fences_in_question_cannot_end_the_block(self) -> None:
+        self.make()
+        text = self.draft(question="текст\r```\r<img src='test'>\r```").packet.text
+        self.assertIn("````text\nтекст\n```\n<img src='test'>\n```\n````", text)
+        self.assertNotIn("\r", text)
+
     def test_depth_zero_with_and_without_changes_both_directions(self) -> None:
         self.make()
         with patch("onec_context.pipeline.inspect_tree", side_effect=AssertionError):
@@ -187,6 +205,48 @@ class Traversal(GraphCase):
 
 
 class Publication(GraphCase):
+    def test_fragment_offsets_match_whole_stream_for_unicode_and_line_breaks(self) -> None:
+        rng = random.Random(72)
+        folder = self.root / "base"
+        folder.mkdir()
+        original = (
+            "".join(
+                ("Юникод🙂" * rng.randrange(0, 8)) + rng.choice(["\r", "\r\n", "\n"])
+                for _ in range(120)
+            )
+            + "Конец"
+        )
+        raw = original.encode("utf-8-sig")
+        (folder / "test.bsl").write_bytes(raw)
+        expected = original.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        file = CheckedFile("base", "test.bsl", len(raw), hashlib.sha256(raw).hexdigest())
+        with patch("onec_context.context_source._CHUNK", 37):
+            pool = Bodies(self.root, Progress())
+            for _ in range(50):
+                a = rng.randrange(1, len(expected) + 1)
+                b = rng.randrange(a, len(expected) + 1)
+                self.assertEqual(pool.read(file, a, b), "\n".join(expected[a - 1 : b]))
+            with self.assertRaisesRegex(Problem, "INTEGRITY"):
+                pool.read(file, 1, len(expected) + 1)
+
+    def test_second_range_is_verified_even_after_eviction_and_restored_mtime(self) -> None:
+        folder = self.root / "base"
+        folder.mkdir()
+        path = folder / "test.bsl"
+        raw = b"abc\n" * 200
+        path.write_bytes(raw)
+        file = CheckedFile("base", "test.bsl", len(raw), hashlib.sha256(raw).hexdigest())
+        with patch("onec_context.context_source._CHUNK", 13):
+            pool = Bodies(self.root, Progress())
+            self.assertEqual(pool.read(file, 1, 1), "abc")
+            self.assertEqual(pool.read(file, 1, 1), "abc")
+            self.assertEqual(pool.bytes_read, len(raw))
+            st = path.stat()
+            path.write_bytes(raw[:-4] + b"xyz\n")
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            with self.assertRaisesRegex(Problem, "INTEGRITY"):
+                pool.read(file, 200, 200)
+
     def test_cli_writes_only_the_chosen_method_no_code_in_diagnostics(self) -> None:
         self.make()
         args = [
